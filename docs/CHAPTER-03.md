@@ -8,11 +8,11 @@ Read WorkflowKey and WorkflowRegistry. Imagine D v1 is A → B. D v2 is A → X 
 
 ## 2 · Describe a step
 
-Read StepSpec. A Call identifies a step and the handler that performs it. Two different steps can reuse one handler. A Wait describes a signal and a deadline. It needs no worker while suspended. WorkflowRegistry.resolve checks handler names before execution. Boot currently registers plans. The engine will call resolve when starting work.
+Read StepSpec. A Call identifies a step and the handler that performs it. Two different steps can reuse one handler. A Wait describes a signal and a deadline. It needs no worker while suspended. WorkflowRegistry.validate checks the handler names indexed by the client on each start.
 
 ## 3 · Read the public API in both directions
 
-- Host → ChronosClient. A StartRequest selects a version, supplies input and includes a stable business key for duplicate submissions. The interface defines start, inspect, history, signal and cancel. A concrete client comes later.
+- Host → ChronosClient. A StartRequest selects a version, supplies input and includes a stable business key for duplicate submissions. DefaultChronosClient implements start, tick, inspect and history.
 - Chronos → Activity. The host provides name() and execute(context). ActivityContext carries the run, step, earlier outputs, stable operation ID and current attempt. Return a StepOutcome using the step ID, even when the handler has a different name.
 
 One run can have many tasks. One task can have several attempts. The task keeps its operation ID across retries. A run revision counts accepted changes, including retries. It is independent of the workflow version.
@@ -50,4 +50,4 @@ for (var r : List.of(run, retry, waiting)) {
 
 Try replacing the second success with `retry.apply(busy, 2)`. The second failure exhausts the two-attempt budget. An uncertain external result goes to REVIEW immediately.
 
-This exercise supplies outcomes by hand. The task owner will supply attempt numbers. Retry delays and wait deadlines are metadata until the scheduler exists. No database or background process runs here.
+This exercise supplies outcomes by hand. Each apply increments the revision once. The [full engine](CODE-MAP.md) also records a claim before each result. A caller must trigger retries with tick. No database or background process runs here.

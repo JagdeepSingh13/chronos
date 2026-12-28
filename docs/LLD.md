@@ -2,11 +2,11 @@
 
 [System overview](HLD.md) · [Roadmap](ROADMAP.md) · [Decisions](DECISIONS.md)
 
-This is an implementation contract for Chapters 2–12. Names and signatures below describe the target. Chapter 3 implements the [domain types and API contracts](CHAPTER-03.md). Payloads currently use immutable string maps. The public API uses UUIDs, while the pure snapshot accepts string IDs. The engine will pass the UUID string when constructing a snapshot.
+This is an implementation contract for Chapters 2–12. Names and signatures below describe the target. Chapter 3 implements the [domain types and API contracts](CHAPTER-03.md). Payloads currently use immutable string maps. The public API uses UUIDs, while the pure snapshot accepts string IDs. The store passes the UUID string when constructing a snapshot.
 
 ## 1. Start from the code we have
 
-WorkflowDefinition holds typed steps and a WorkflowKey. WorkflowRegistry.find requires an exact version. Its resolve method checks available handlers. WorkflowRun applies outcomes and derives wait entry. Transient failures with budget remaining stay active. Uncertain effects enter REVIEW. A worker, retry scheduling, signal consumption and storage remain future work.
+WorkflowDefinition holds typed steps and a WorkflowKey. WorkflowRegistry.find requires an exact version. Its validate method checks available handlers. WorkflowRun applies outcomes and derives wait entry. Transient failures with budget remaining stay active. Uncertain effects enter REVIEW. DefaultChronosClient.tick reserves one due task by run ID, invokes the host handler, and commits via JdbcWorkflowStore.finish. Retry dates are persisted. Autonomous workers, lease recovery and signal consumption remain future work.
 
 ## 2. Maven dependencies and class ownership
 
@@ -35,15 +35,14 @@ The parent aggregates builds. No executable server or sample application. Lower 
 
 ## 3. Public API and internal contracts
 
-Target Java sketch, intentionally incomplete. Host code sees the client and activity types. SQL, locks and claim generations stay internal.
+Current operations. Signal and cancellation APIs are deferred to Chapter 9. Host code sees the client and activity types. SQL, locks and claim generations stay internal.
 
 ```java
 interface ChronosClient {
     UUID start(StartRequest request);
+    Optional<RunView> tick(UUID runId);
     Optional<RunView> inspect(UUID runId);
     List<RunEvent> history(UUID runId, long afterSequence, int limit);
-    SignalResult signal(UUID runId, Signal signal);
-    CancelResult cancel(UUID runId, String requestId);
 }
 
 interface Activity {
@@ -91,7 +90,7 @@ The diagram shows the main paths. A first wait can start in WAITING. A last wait
 
 ## 5. PostgreSQL model
 
-[Chapter 4](CHAPTER-04.md) implements the schema, idempotent starts, snapshot and history reads, and synchronous success for READY work. WorkflowStore groups atomic writes by operation. JdbcWorkflowStore uses TransactionTemplate internally. Event sequence starts at zero. Pass -1 to history to include the start event. Missing pinned definitions raise an error. Parking them for review and leased completion are future work.
+[Chapter 4](CHAPTER-04.md) implements the schema, idempotent starts, snapshot and history reads, and the reserve/finish transaction pair. WorkflowStore groups atomic writes by operation. JdbcWorkflowStore uses TransactionTemplate internally. Event sequence starts at zero. Pass -1 to history to include the start event. Missing pinned definitions raise an error. Parking missing versions for review is future work. See the [current path](CODE-MAP.md).
 
 
 ```mermaid

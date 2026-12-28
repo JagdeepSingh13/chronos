@@ -2,14 +2,14 @@ package dev.chronos.engine.store;
 
 import dev.chronos.api.ChronosClient.RunEvent;
 import dev.chronos.api.StartRequest;
+import dev.chronos.api.ActivityContext;
 import dev.chronos.core.StepOutcome;
 import dev.chronos.core.WorkflowRun;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-// Each write is one atomic operation. Handler code runs outside the store.
-// these are implemented in JdbcWorkflowStore
+/** One transaction per write. The caller invokes the handler between reserve and finish. */
 public interface WorkflowStore {
 
     UUID start(StartRequest request);
@@ -18,6 +18,9 @@ public interface WorkflowStore {
 
     List<RunEvent> history(UUID id, long afterSequence, int limit);
 
-    WorkflowRun completeReady(UUID id, long expectedRevision, StepOutcome.Success result);
+    record Invocation(String handler, ActivityContext context, long revision, long generation) {}
 
+    Optional<Invocation> reserve(UUID id);
+
+    WorkflowRun finish(Invocation invocation, StepOutcome outcome);
 }

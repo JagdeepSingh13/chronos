@@ -43,8 +43,8 @@ mvn -pl chronos-engine -am test
 | Open this module | What belongs here | Why it is separate |
 |---|---|---|
 | chronos-core | WorkflowRun, WorkflowDefinition, WorkflowRegistry and StepOutcome | Rules are usable without a Spring context. JUnit is test-only. |
-| chronos-engine | Future coordinator and workers | Scheduling and execution can depend on the rules without knowing SQL. |
-| chronos-storage-jdbc | Spring JDBC dependency and future PostgreSQL repositories | SQL and row mapping stay in one place. |
+| chronos-engine | DefaultChronosClient and WorkflowStore | Scheduling and execution can depend on the rules without knowing SQL. |
+| chronos-storage-jdbc | Spring JDBC store and Flyway migrations | SQL and row mapping stay in one place. |
 | chronos-spring-boot-autoconfigure | ChronosAutoConfiguration, Boot discovery file and integration checks | Spring can find the registry without scanning the host's packages. |
 | chronos-spring-boot-starter | Dependencies on auto-configuration, storage, Boot JDBC and the runtime PostgreSQL driver | Consumers will add one dependency. |
 
@@ -60,7 +60,7 @@ jar tf chronos-spring-boot-autoconfigure/target/chronos-spring-boot-autoconfigur
 
 Maven clears generated output, compiles, runs checks and packages libraries. Expect six successful projects including the parent. At Chapter 2 the core JAR references only java.base. The auto-configuration JAR contains the Boot imports resource and ChronosAutoConfiguration.class.
 
-Empty JAR warnings for engine and storage are expected until implementation begins. The starter intentionally contains dependencies only. The duplicate workflow warning is from a test that deliberately registers an invalid configuration.
+The starter intentionally contains dependencies only. The duplicate workflow warning is from a test that deliberately registers an invalid configuration.
 
 **Checkpoint** · If a new retry rule only needs an attempt count and policy, put the calculation in core. Put the decision to schedule work in engine and the SQL that saves its due time in storage.
 

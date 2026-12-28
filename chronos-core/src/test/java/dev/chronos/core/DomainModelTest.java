@@ -4,6 +4,7 @@ import dev.chronos.api.StartRequest;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -50,7 +51,7 @@ class DomainModelTest {
     @Test
     void missingHandlerIsDetectedBeforeExecution() {
         var registry = new WorkflowRegistry(List.of(v2));
-        var error = assertThrows(IllegalArgumentException.class, () -> registry.resolve(v2.key(), List.of()));
+        var error = assertThrows(IllegalArgumentException.class, () -> registry.validate(v2.key(), Set.of()));
         assertEquals("Missing handler: check", error.getMessage());
     }
 

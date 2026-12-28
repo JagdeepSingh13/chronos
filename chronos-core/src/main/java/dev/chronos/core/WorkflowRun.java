@@ -13,10 +13,14 @@ public record WorkflowRun(String id, WorkflowDefinition definition, int nextInde
             throw new IllegalArgumentException("Invalid run identity, position or revision");
         }
         boolean stopped = status == WorkflowStatus.FAILED || status == WorkflowStatus.REVIEW;
-        if (stopped != failureReason.isPresent() || failureReason.filter(String::isBlank).isPresent()) {
+        if (stopped != failureReason.isPresent()) {
             throw new IllegalArgumentException("Only failed or uncertain runs require a reason");
         }
-        if (stopped ? nextIndex == size : status != position(definition, nextIndex)) {
+        if (failureReason.isPresent() && failureReason.get().isBlank()) {
+            throw new IllegalArgumentException("Failure reason must not be blank");
+        }
+        if (stopped && nextIndex == size) throw new IllegalArgumentException("A completed run cannot fail");
+        if (!stopped && status != position(definition, nextIndex)) {
             throw new IllegalArgumentException("Status conflicts with position");
         }
     }
@@ -35,9 +39,13 @@ public record WorkflowRun(String id, WorkflowDefinition definition, int nextInde
     public boolean isComplete() { return status == WorkflowStatus.COMPLETED; }
     public boolean isFailed() { return status == WorkflowStatus.FAILED; }
 
+    public Optional<StepSpec.Call> currentCall() {
+        if (status != WorkflowStatus.ACTIVE) return Optional.empty();
+        return Optional.of((StepSpec.Call) definition.steps().get(nextIndex));
+    }
+
     public Optional<String> nextStep() {
-        return status == WorkflowStatus.ACTIVE
-                ? Optional.of(definition.steps().get(nextIndex).id()) : Optional.empty();
+        return currentCall().map(StepSpec.Call::id);
     }
 
     public WorkflowRun apply(StepOutcome outcome) {
@@ -46,11 +54,10 @@ public record WorkflowRun(String id, WorkflowDefinition definition, int nextInde
 
     /** Attempt is supplied by the task owner. No handler calls or scheduling happen here. */
     public WorkflowRun apply(StepOutcome outcome, int attempt) {
-        String expected = nextStep().orElseThrow(() -> new IllegalStateException("Run is " + status));
-        if (!expected.equals(outcome.step())) {
-            throw new IllegalArgumentException("Expected " + expected + " but received " + outcome.step());
+        var call = currentCall().orElseThrow(() -> new IllegalStateException("Run is " + status));
+        if (!call.id().equals(outcome.step())) {
+            throw new IllegalArgumentException("Expected " + call.id() + " but received " + outcome.step());
         }
-        var call = (StepSpec.Call) definition.steps().get(nextIndex);
         int limit = call.retry().maxAttempts();
         if (attempt < 1 || attempt > limit) throw new IllegalArgumentException("Invalid attempt");
 

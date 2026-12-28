@@ -2,7 +2,7 @@
 
 [HLD](HLD.md) · [LLD](LLD.md) · [Decisions](DECISIONS.md)
 
-**[Chapter 4 complete](CHAPTER-04.md). Next up is Chapter 5, the execution engine.** [Requirements](REQUIREMENTS.md)
+**[Chapter 5 complete](CHAPTER-05.md). Before Chapter 6, [follow a real run](CODE-MAP.md).** [Requirements](REQUIREMENTS.md)
 
 Use the same learning loop each time. Predict a change in R17, locate the component that owns it, implement the permanent contract, inspect the result and update the diagrams. No separate business application is required.
 
@@ -28,6 +28,6 @@ Use the same learning loop each time. Predict a change in R17, locate the compon
 - **After Chapter 10** · An installable embedded Boot starter.
 - **After Chapter 12** · A documented portfolio release with measured limits.
 
-## Direct Chapter 5
+## Direct Chapter 6
 
-Resolve the pinned handler, load input and prior outputs, invoke one handler outside any database transaction and commit the result through the store. Keep worker claims separate until Chapter 6.
+Generalize the per-run reservation into queue-wide due selection. Use short row locks, skip busy runs and prove competing workers cannot finish a stale claim.

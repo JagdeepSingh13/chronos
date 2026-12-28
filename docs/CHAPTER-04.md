@@ -6,7 +6,7 @@
 
 From the project root with Docker Desktop running, use `./db up`. Compose runs PostgreSQL 17 on 127.0.0.1:55432. The named volume keeps data across container restarts. The helper creates a local password in the ignored file `.chronos-password`. Keep it with this checkout while the volume exists.
 
-Run `./db verify` to apply the schema and run the integration checks against this development database. It inserts test records, including a checkpoint called chapter-4-restart. Ordinary Maven builds skip the database checks. Use `./db stop` when finished.
+Run `./db verify` to apply the schema and run the integration checks against this development database. It inserts test records, including a checkpoint called chapter-4-reserved. Ordinary Maven builds skip the database checks. Use `./db stop` when finished.
 
 ## 2 · Open the migration
 
@@ -24,7 +24,7 @@ A primary key identifies one row. A foreign key ties a task to an existing run. 
 
 ## 3 · Follow one start request
 
-Open WorkflowStore in chronos-engine. It describes start, find, history and completeReady. The engine can use this contract without knowing SQL.
+Open WorkflowStore in chronos-engine. It describes start, find, history, reserve and finish. The engine can use this contract without knowing SQL.
 
 Open JdbcWorkflowStore in chronos-storage-jdbc. JdbcTemplate binds values into SQL and reads rows. TransactionTemplate commits a group of statements together or rolls them back on error. Each write uses its own transaction.
 
@@ -32,7 +32,7 @@ In start(), the database inserts the snapshot, event 0 and the first task or wai
 
 ## 4 · Follow one completion
 
-Read completeReady() in order.
+Read reserve(), then finish() and commit(). The reservation commits separately before running the handler.
 
 1. Lock the run with SELECT FOR UPDATE and check its expected revision. A concurrent stale writer must stop.
 2. Reuse WorkflowRun.apply to calculate the new position in memory.
@@ -46,11 +46,11 @@ The caller provides a successful result. This path accepts only due READY tasks.
 ```sh
 ./db sql -c "SELECT r.next_index, r.revision, t.step_id, t.state
 FROM chronos.workflow_run r JOIN chronos.workflow_task t ON t.run_id=r.id
-WHERE r.business_key='chapter-4-restart' ORDER BY t.step_index"
+WHERE r.business_key='chapter-4-reserved' ORDER BY t.step_index"
 ```
 
-Expect index 1, revision 1, A SUCCEEDED and B READY. Run `./db stop`, then `./db up`, and repeat the read before running any tests. The rows should still be there.
+Expect index 1, revision 2 (one reservation and one completion), A SUCCEEDED and B READY. Run `./db stop`, then `./db up`, and repeat the read before running any tests. The rows should still be there.
 
-For the failure path, open PostgresStoreTest.rollsBackWhenCreatingBFails. A deliberate uniqueness conflict makes the final insert fail. A must remain READY, the revision must remain zero, and the only event must be the start. This is atomicity. Surviving the restart is durability.
+For the failure path, open PostgresStoreTest.rollsBackWhenCreatingBFails. A deliberate uniqueness conflict makes the final insert fail. A remains LEASED at revision 1. The committed start and claim survive. No success event survives. This is atomicity. Surviving the restart is durability.
 
 [Roadmap](ROADMAP.md) · [Schema and locking design](LLD.md)

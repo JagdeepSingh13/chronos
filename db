@@ -10,7 +10,20 @@ case "${1:-}" in
   up) docker compose up -d --wait postgres ;;
   stop) docker compose stop postgres ;;
   sql) shift; docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U chronos -d chronos "$@" ;;
+  trace)
+    scenario=${2:-hello}
+    case "$scenario" in
+      hello|retry|reject|throw) ;;
+      *) echo "Choose hello, retry, reject or throw"; exit 2 ;;
+    esac
+    docker compose up -d --wait postgres
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    mvn -q -pl chronos-spring-boot-starter -am -Dchronos.integration=true \
+      -Dchronos.trace="$scenario" '-Dtest=EngineTest#trace' -Dsurefire.failIfNoSpecifiedTests=false test >"$log" 2>&1 || { cat "$log" >&2; exit 1; }
+    grep -q '^Run ' "$log" || { cat "$log" >&2; exit 1; }
+    sed -n '/^Run /,$p' "$log" | grep -v ' INFO ' ;;
   verify) docker compose up -d --wait postgres
-          mvn -pl chronos-storage-jdbc -am -Dchronos.integration=true verify ;;
-  *) echo "Usage: ./db up | stop | sql -c 'SELECT 1' | verify"; exit 2 ;;
+          mvn -Dchronos.integration=true verify ;;
+  *) echo "Usage: ./db up | stop | sql -c 'SELECT 1' | verify | trace [hello|retry|reject|throw]"; exit 2 ;;
 esac

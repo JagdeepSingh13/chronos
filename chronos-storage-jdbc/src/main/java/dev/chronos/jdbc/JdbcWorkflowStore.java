@@ -2,6 +2,7 @@ package dev.chronos.jdbc;
 
 import dev.chronos.api.ChronosClient.RunEvent;
 import dev.chronos.api.StartRequest;
+import dev.chronos.api.ActivityContext;
 import dev.chronos.core.*;
 import dev.chronos.engine.store.WorkflowStore;
 import java.nio.charset.StandardCharsets;
@@ -13,16 +14,16 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
 public final class JdbcWorkflowStore implements WorkflowStore {
 
+    private final String owner = UUID.randomUUID().toString();
     private final JdbcTemplate jdbc;
-
     private final TransactionTemplate transaction;
-
     private final WorkflowRegistry registry;
-    
     private final JsonMapper json = JsonMapper.builder().build();
 
     public JdbcWorkflowStore(DataSource source, WorkflowRegistry registry) {
@@ -37,6 +38,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     public UUID start(StartRequest request) {
         var key = request.workflow();
         var input = encode(request.input());
+        if (tooLarge(input)) throw new IllegalArgumentException("Payload exceeds 64 KiB");
         return transaction.execute(tx -> {
             var id = UUID.randomUUID();
             var initial = new WorkflowRun(id.toString(), definition(key), 0);
@@ -76,29 +78,126 @@ public final class JdbcWorkflowStore implements WorkflowStore {
                 rs.getString("kind"), Optional.ofNullable(rs.getString("step_id"))), id, afterSequence, limit);
     }
 
-    /** Synchronous execution only. A leased task needs separate ownership checks. */
     @Override
-    public WorkflowRun completeReady(UUID id, long expectedRevision, StepOutcome.Success result) {
-        var output = encode(result.output());
+    public Optional<Invocation> reserve(UUID id) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Call tick outside a host transaction");
+        }
         return transaction.execute(tx -> {
-            var current = jdbc.queryForObject("SELECT * FROM chronos.workflow_run WHERE id = ? FOR UPDATE",
-                    this::snapshot, id);
-            if (current.revision() != expectedRevision) throw new IllegalStateException("Stale revision");
-            var next = current.apply(result);
-            int changed = jdbc.update("""
-                    UPDATE chronos.workflow_task SET state='SUCCEEDED', output=?::jsonb, attempt=attempt+1
-                    WHERE run_id=? AND step_index=? AND step_id=? AND direction='FORWARD'
-                      AND state='READY' AND available_at <= clock_timestamp()
-                    """, output, id, current.nextIndex(), result.step());
-            if (changed != 1) throw new IllegalStateException("No matching ready task");
-            jdbc.update("""
-                    UPDATE chronos.workflow_run SET next_index=?, revision=?, status=?, updated_at=clock_timestamp()
-                    WHERE id=?
-                    """, next.nextIndex(), next.revision(), next.status().name(), id);
-            event(id, next.revision(), "STEP_SUCCEEDED", result.step());
-            schedule(id, next);
+            var run = lock(id);
+            var current = run.currentCall();
+            if (current.isEmpty()) return Optional.empty();
+            var call = current.get();
+            var claim = claim(id, run.nextIndex(), call.id());
+            if (claim.isEmpty()) return Optional.empty();
+
+            var task = claim.get();
+            var context = new ActivityContext(id, call.id(), task.id(), task.attempt(),
+                    input(id), previousOutputs(id, run.nextIndex()));
+            long revision = run.revision() + 1;
+            jdbc.update("UPDATE chronos.workflow_run SET revision=?,updated_at=clock_timestamp() WHERE id=?",
+                    revision, id);
+            event(id, revision, "TASK_CLAIMED", call.id());
+            return Optional.of(new Invocation(call.handler(), context, revision, task.generation()));
+        });
+    }
+
+    private record Claim(UUID id, int attempt, long generation) {}
+
+    private Optional<Claim> claim(UUID id, int index, String step) {
+        return jdbc.query("""
+                UPDATE chronos.workflow_task
+                SET state='LEASED', owner=?, generation=generation+1, attempt=attempt+1,
+                    lease_until=clock_timestamp()+interval '5 minutes'
+                WHERE run_id=? AND step_index=? AND step_id=? AND direction='FORWARD'
+                  AND state='READY' AND available_at <= clock_timestamp()
+                RETURNING id, attempt, generation
+                """, (rs, n) -> new Claim(rs.getObject("id", UUID.class), rs.getInt("attempt"),
+                rs.getLong("generation")), owner, id, index, step).stream().findFirst();
+    }
+
+    private Map<String, String> input(UUID id) {
+        return jdbc.queryForObject("SELECT input FROM chronos.workflow_run WHERE id=?",
+                (rs, n) -> decode(rs.getString(1)), id);
+    }
+
+    private Map<String, Map<String, String>> previousOutputs(UUID id, int index) {
+        var outputs = new HashMap<String, Map<String, String>>();
+        jdbc.query("""
+                SELECT step_id,output FROM chronos.workflow_task
+                WHERE run_id=? AND direction='FORWARD' AND state='SUCCEEDED' AND step_index < ?
+                """, rs -> { outputs.put(rs.getString(1), decode(rs.getString(2))); }, id, index);
+        return outputs;
+    }
+
+    private Map<String, String> decode(String value) {
+        return json.readValue(value, new TypeReference<Map<String, String>>() {});
+    }
+
+    private WorkflowRun lock(UUID id) {
+        return jdbc.queryForObject("SELECT * FROM chronos.workflow_run WHERE id=? FOR UPDATE", this::snapshot, id);
+    }
+
+    @Override
+    public WorkflowRun finish(Invocation invocation, StepOutcome outcome) {
+        if (outcome instanceof StepOutcome.Success success) {
+            String output = encode(success.output());
+            if (!tooLarge(output)) return commit(invocation, success, output);
+            // The handler already ran. Do not leave a permanent lease or repeat its effects.
+            outcome = new StepOutcome.Failure(success.step(), "Output exceeds 64 KiB", StepOutcome.Kind.UNCERTAIN);
+        }
+        return commit(invocation, outcome, null);
+    }
+
+    private WorkflowRun commit(Invocation invocation, StepOutcome outcome, String output) {
+        var context = invocation.context();
+        var id = context.runId();
+        return transaction.execute(tx -> {
+            var run = lock(id);
+            if (run.revision() != invocation.revision()) throw new IllegalStateException("Stale revision");
+            var next = run.apply(outcome, context.attempt());
+            saveSnapshot(id, next);
+            String step = context.stepId();
+            if (outcome instanceof StepOutcome.Success) {
+                updateTask(invocation, run, "SUCCEEDED", output, null, 0);
+                event(id, next.revision(), "STEP_SUCCEEDED", step);
+                schedule(id, next);
+            } else {
+                var failure = (StepOutcome.Failure) outcome;
+                String state = switch (next.status()) {
+                    case ACTIVE -> "READY";
+                    case REVIEW -> "BLOCKED";
+                    default -> "FAILED";
+                };
+                long delay = state.equals("READY") ? run.currentCall().orElseThrow().retry().delay().toMillis() : 0;
+                updateTask(invocation, run, state, null, failure.reason(), delay);
+                event(id, next.revision(), state.equals("READY") ? "RETRY_SCHEDULED" : "STEP_" + state, step);
+            }
             return next;
         });
+    }
+
+    private void saveSnapshot(UUID id, WorkflowRun next) {
+        jdbc.update("""
+                UPDATE chronos.workflow_run SET next_index=?,revision=?,status=?,failure=?,
+                    updated_at=clock_timestamp() WHERE id=?
+                """, next.nextIndex(), next.revision(), next.status().name(),
+                next.failureReason().orElse(null), id);
+    }
+
+    // A stale claim must roll back the entire transaction, including the snapshot.
+    private void updateTask(Invocation invocation, WorkflowRun run, String state,
+                            String output, String error, long delayMillis) {
+        var context = invocation.context();
+        int changed = jdbc.update("""
+                UPDATE chronos.workflow_task SET state=?, output=?::jsonb, last_error=?,
+                    owner=NULL, lease_until=NULL, available_at=clock_timestamp()+? * interval '1 millisecond'
+                WHERE id=? AND run_id=? AND step_index=? AND step_id=? AND state='LEASED'
+                  AND owner=? AND generation=? AND attempt=? AND lease_until > clock_timestamp()
+                """, state, output, error, delayMillis,
+                context.operationId(), context.runId(), run.nextIndex(), context.stepId(), owner,
+                invocation.generation(), context.attempt());
+        if (changed != 1) throw new IllegalStateException("Lost task ownership");
     }
 
     private WorkflowDefinition definition(WorkflowKey key) {
@@ -133,11 +232,11 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     }
 
     private String encode(Map<String, String> values) {
-        String payload = json.writeValueAsString(values);
-        if (payload.getBytes(StandardCharsets.UTF_8).length > 65536) {
-            throw new IllegalArgumentException("Payload exceeds 64 KiB");
-        }
-        return payload;
+        return json.writeValueAsString(values);
+    }
+
+    private boolean tooLarge(String payload) {
+        return payload.getBytes(StandardCharsets.UTF_8).length > 65536;
     }
 
 }

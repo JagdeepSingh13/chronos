@@ -4,7 +4,7 @@
 
 ## Existing prototype
 
-M0 established immutable step definitions, a per-run cursor and one read-only registry per Spring context. M1 added typed outcomes and an immutable transition on WorkflowRun. Invalid outcomes raise an exception. A matching failure currently stops the run. These rules are verified in the existing code.
+M0 established immutable step definitions, a per-run cursor and one read-only registry per Spring context. M1 added typed outcomes and an immutable transition on WorkflowRun. Invalid outcomes raise an exception. Chapter 3 extended this rule to distinguish retryable and uncertain results. These rules are verified in the existing code.
 
 ## Chapter 1 · Proposed v1 baseline
 
@@ -24,11 +24,23 @@ M0 established immutable step definitions, a per-run cursor and one read-only re
 
 The root aggregates five modules and manages their versions. Each child declares its own dependencies. Auto-configuration directly uses core types, so it declares core explicitly. The starter supplies the runtime PostgreSQL driver. See the [build walkthrough](CHAPTER-02.md).
 
-## Choices to review before implementation
+## Storage decisions and future choices
 
-- Chapter 3 uses immutable string maps at the API boundary. Choose the persisted schema version and payload limits with the Chapter 4 codec.
+- Chapter 3 uses immutable string maps at the API boundary. Chapter 4 stores input and output as JSONB, with a 64 KiB limit per encoded map.
 - Chapter 4 · The host explicitly migrates the chronos schema. Compare version and stored JSONB directly for duplicate starts. Keep deduplication records until a retention policy is agreed.
 - Chapter 7 · Pick lease duration, heartbeat interval, concurrency and shutdown grace period from handler behavior and pool capacity.
 - Chapter 9 · Specify operator permissions and evidence required to resolve uncertain external effects.
 
 When revising a decision, record the failure that motivates it, options considered, the new invariant, and which chapter will demonstrate it.
+
+## Chapter 5 · Spring-managed execution
+
+Register the client and store through conditional @Bean methods. Spring assembles the dependencies while the engine remains independent of component scanning. Use explicit transaction boundaries around reservation and completion. One tick runs at most one due task. Automatic claim recovery remains future work.
+
+## Chapter 5 review · One execution path
+
+- The client exposes only working operations. Removed the unsupported signal and cancel declarations and their placeholder types. Those designs remain in Chapter 9.
+- WorkflowStore.completeReady was a prototype shortcut. Storage callers use reserve followed by finish so all paths check ownership and record the same history. Chapter 4 now exercises this path. No migration or history rewrite is required.
+- WorkflowRegistry.validate takes the client's existing set of handler names instead of indexing the activity list again. This replaces resolve. The client validates once per start.
+- Oversized output after a handler runs is unsafe to repeat. Save a REVIEW decision instead of abandoning the claim.
+- Remaining risks include expired claims after a crash, unbounded total size of accumulated earlier outputs and no automatic wait resumption. Measure payload growth before scaling. The database stores supplied failure reasons, so handlers must avoid putting secrets in them.

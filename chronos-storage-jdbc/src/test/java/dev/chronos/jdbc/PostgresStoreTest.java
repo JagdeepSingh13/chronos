@@ -51,30 +51,42 @@ class PostgresStoreTest {
     @Test
     void persistsProgressAndRejectsStaleReports() {
         var id = store.start(request);
-        var next = store.completeReady(id, 0, new StepOutcome.Success("A", Map.of("result", "ok")));
+        var claim = store.reserve(id).orElseThrow();
+        store.finish(claim, new StepOutcome.Success("A", Map.of("result", "ok")));
         assertEquals(Optional.of("B"), store.find(id).orElseThrow().nextStep());
         assertEquals("ok", sql.queryForObject("SELECT output->>'result' FROM chronos.workflow_task WHERE run_id=? AND step_id='A'", String.class, id));
-        assertThrows(IllegalStateException.class, () -> store.completeReady(id, 0, new StepOutcome.Success("A")));
-        assertTrue(store.completeReady(id, next.revision(), new StepOutcome.Success("B")).isComplete());
-        assertEquals(3, store.history(id, -1, 10).size());
+        assertThrows(IllegalStateException.class, () -> store.finish(claim, new StepOutcome.Success("A")));
+        assertTrue(store.finish(store.reserve(id).orElseThrow(), new StepOutcome.Success("B")).isComplete());
+        assertEquals(5, store.history(id, -1, 10).size());
     }
 
     @Test
     void rollsBackWhenCreatingBFails() {
         var id = store.start(request);
+        var claim = store.reserve(id).orElseThrow();
         // Force the final insert to violate the logical task key for this test run only.
         sql.update("""
                 INSERT INTO chronos.workflow_task(id,run_id,step_index,step_id,state)
                 VALUES (?, ?, 1, 'B', 'CANCELLED')
                 """, UUID.randomUUID(), id);
         try {
-            assertThrows(DuplicateKeyException.class, () -> store.completeReady(id, 0, new StepOutcome.Success("A")));
-            assertEquals(0, store.find(id).orElseThrow().revision());
-            assertEquals(1, store.history(id, -1, 10).size());
-            assertEquals("READY", sql.queryForObject("SELECT state FROM chronos.workflow_task WHERE run_id=? AND step_id='A'", String.class, id));
+            assertThrows(DuplicateKeyException.class, () -> store.finish(claim, new StepOutcome.Success("A")));
+            assertEquals(claim.revision(), store.find(id).orElseThrow().revision());
+            assertEquals(2, store.history(id, -1, 10).size());
+            assertEquals("LEASED", sql.queryForObject("SELECT state FROM chronos.workflow_task WHERE run_id=? AND step_id='A'", String.class, id));
         } finally {
             sql.update("DELETE FROM chronos.workflow_task WHERE run_id=? AND state='CANCELLED'", id);
         }
+    }
+
+    @Test
+    void oversizedOutputStopsForReviewInsteadOfLeavingAnExpiredClaim() {
+        var id = store.start(request);
+        var claim = store.reserve(id).orElseThrow();
+        var result = new StepOutcome.Success("A", Map.of("value", "x".repeat(65536)));
+        assertEquals(WorkflowStatus.REVIEW, store.finish(claim, result).status());
+        assertEquals("BLOCKED", sql.queryForObject("SELECT state FROM chronos.workflow_task WHERE run_id=?", String.class, id));
+        assertTrue(store.reserve(id).isEmpty());
     }
 
     @Test
@@ -86,10 +98,10 @@ class PostgresStoreTest {
 
     @Test
     void restartCheckpoint() {
-        var checkpoint = new StartRequest(plan.key(), "chapter-4-restart", Map.of());
+        var checkpoint = new StartRequest(plan.key(), "chapter-4-reserved", Map.of());
         var id = store.start(checkpoint);
         if (store.find(id).orElseThrow().revision() == 0) {
-            store.completeReady(id, 0, new StepOutcome.Success("A"));
+            store.finish(store.reserve(id).orElseThrow(), new StepOutcome.Success("A"));
         }
         assertEquals(Optional.of("B"), store.find(id).orElseThrow().nextStep());
         System.out.println("Checkpoint " + id + " at B");

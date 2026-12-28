@@ -1,11 +1,10 @@
 package dev.chronos.core;
 
-import dev.chronos.api.Activity;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 public final class WorkflowRegistry {
     private final Map<WorkflowKey, WorkflowDefinition> definitions;
@@ -24,21 +23,13 @@ public final class WorkflowRegistry {
         return Optional.ofNullable(definitions.get(key));
     }
 
-    /** Validate the complete plan before accepting work. No activity is invoked. */
-    public WorkflowDefinition resolve(WorkflowKey key, Collection<Activity> handlers) {
+    /** Validate references against the names already indexed by the client. */
+    public void validate(WorkflowKey key, Set<String> handlers) {
         var plan = find(key).orElseThrow(() -> new IllegalArgumentException("Unknown workflow: " + key));
-        var names = new java.util.HashSet<String>();
-        for (var activity : handlers) {
-            String name = activity.name();
-            if (name.isBlank() || !names.add(name)) {
-                throw new IllegalArgumentException("Invalid or duplicate handler: " + name);
-            }
-        }
         for (var step : plan.steps()) {
-            if (step instanceof StepSpec.Call call && !names.contains(call.handler())) {
+            if (step instanceof StepSpec.Call call && !handlers.contains(call.handler())) {
                 throw new IllegalArgumentException("Missing handler: " + call.handler());
             }
         }
-        return plan;
     }
 }

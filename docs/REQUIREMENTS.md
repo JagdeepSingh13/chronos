@@ -35,6 +35,6 @@
 | N08 | Observability | Report queue age, retries, expired claims and completion latency. Keep run IDs out of metric labels. | 12 |
 | N09 | Performance and scaling | Publish throughput, p50/p95/p99 latency and recovery time for one and two replicas under the same workload, with hardware and pool limits recorded. | 11–12 |
 
-**Current evidence** · The prototype checks registration and transition rules. Chapter 2 verifies N06. Chapter 4 covers concurrent starts, committed progress after restart and rollback on a failed next-task insert (F02, N01, N02) at the storage boundary. The remaining end-to-end requirements are design targets. Set performance thresholds after measuring a baseline. External effects require cooperation from the receiver.
+**Current evidence** · The prototype checks registration and transition rules. Chapter 2 verifies N06. Chapter 4 covers concurrent starts, committed progress after restart and rollback on a failed next-task insert (F02, N01, N02) at the storage boundary. Chapter 5 verifies two-step output handoff, guarded completion and caller-driven retries. Automatic recovery, signals and cancellation remain design targets. Set performance thresholds after measuring a baseline. External effects require cooperation from the receiver.
 
 [System design](HLD.md) · [Roadmap](ROADMAP.md)
