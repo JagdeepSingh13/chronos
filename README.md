@@ -1,9 +1,9 @@
 # Chronos
 An embedded Spring Boot workflow engine under development.
 
-**Chapter 3 complete.** [Follow the domain model and public API walkthrough](docs/CHAPTER-03.md). Chapter 4 adds persistent storage. The current Java prototype registers definitions and applies reported outcomes to immutable run snapshots. Workers, PostgreSQL persistence, automatic recovery and worker lifecycle integration remain planned.
+**Chapter 4 complete.** [PostgreSQL tutorial](docs/CHAPTER-04.md) · [Domain and API](docs/CHAPTER-03.md) · [Maven layout](docs/CHAPTER-02.md) · [Requirements](docs/REQUIREMENTS.md)
 
-[Chapter 2 tutorial](docs/CHAPTER-02.md) · [Functional and non-functional requirements](docs/REQUIREMENTS.md)
+Use `./db verify` to start the local PostgreSQL database, migrate it and verify persistence. The store accepts reported successes. Chapter 5 will connect handlers to the store.
 
 ## Design references
 

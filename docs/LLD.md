@@ -91,6 +91,9 @@ The diagram shows the main paths. A first wait can start in WAITING. A last wait
 
 ## 5. PostgreSQL model
 
+[Chapter 4](CHAPTER-04.md) implements the schema, idempotent starts, snapshot and history reads, and synchronous success for READY work. WorkflowStore groups atomic writes by operation. JdbcWorkflowStore uses TransactionTemplate internally. Event sequence starts at zero. Pass -1 to history to include the start event. Missing pinned definitions raise an error. Parking them for review and leased completion are future work.
+
+
 ```mermaid
 erDiagram
     WORKFLOW_RUN ||--o{ WORKFLOW_TASK : schedules
@@ -104,7 +107,7 @@ Plans and handler implementations live in the deployment. PostgreSQL stores the 
 
 | Table | Fields and keys |
 |---|---|
-| workflow_run | id PK, name, definition_version, business_key, request_fingerprint, input, status, next_index, revision, failure, terminal_target, created_at, updated_at. Unique (name, business_key) across versions. |
+| workflow_run | id PK, name, definition_version, business_key, input, status, next_index, revision, failure, terminal_target, created_at, updated_at. Unique (name, business_key) across versions. |
 | workflow_task | id PK, run_id FK, step_index, step_id, direction, state, available_at, attempt, owner, generation, lease_until, output, last_error. Unique (run_id, direction, step_index). Task ID is the stable operation ID. |
 | run_event | run_id FK, sequence, kind, task_id when relevant, attempt, request_id when relevant, detail, occurred_at. PK (run_id, sequence). Sequence equals the resulting run revision. |
 | workflow_wait | run_id FK, step_index, signal_key, due_at, state, consumed_delivery_id. PK (run_id, step_index). A timed sleep uses a deadline alone. |
@@ -124,7 +127,7 @@ All operations that change a run acquire its row first, then its task or wait, t
 
 | Transaction | Checks and writes before commit |
 |---|---|
-| Start | Validate definition and input. Insert by unique business key. On conflict compare version and canonical payload fingerprint, return existing ID if equal or reject. Insert start event and initial task or wait together. |
+| Start | Validate definition and input. Insert by unique business key. On conflict compare version and stored JSONB input, return existing ID if equal or reject. Insert start event and initial task or wait together. |
 | Claim | Check run status and ready time or expired lease. Verify repeat safety and remaining budget. Set owner, new generation, lease expiry and increment attempt. Record the claim. |
 | Invoke | **Outside all database transactions.** Resolve the handler, call it with stable task ID, and renew the lease for long work. A timeout cannot prove that a remote side effect stopped. |
 | Finish | Verify run position, direction, task state, owner, generation and unexpired lease. On success persist output, mark task succeeded, update run and append event. Insert the next task or wait in this same transaction unless terminal. |
@@ -144,4 +147,4 @@ All operations that change a run acquire its row first, then its task or wait, t
 5. Race a due deadline with a matching signal. Check one resolution and one continuation.
 6. Upgrade the definition while an old run waits. Confirm the original version is used or parked safely.
 
-Only the first behavior is covered by the current prototype. Verify database behavior on PostgreSQL, including the locking and rollback cases, when the adapter exists.
+The first three behaviors are checked through Chapter 4. Verify database behavior on PostgreSQL, including the locking and rollback cases, when the adapter exists.

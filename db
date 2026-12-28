@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if [ ! -s .chronos-password ]; then
+  umask 077
+  openssl rand -hex 24 > .chronos-password
+fi
+export CHRONOS_DB_PASSWORD="$(cat .chronos-password)"
+case "${1:-}" in
+  up) docker compose up -d --wait postgres ;;
+  stop) docker compose stop postgres ;;
+  sql) shift; docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U chronos -d chronos "$@" ;;
+  verify) docker compose up -d --wait postgres
+          mvn -pl chronos-storage-jdbc -am -Dchronos.integration=true verify ;;
+  *) echo "Usage: ./db up | stop | sql -c 'SELECT 1' | verify"; exit 2 ;;
+esac

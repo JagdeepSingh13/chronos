@@ -2,7 +2,7 @@
 
 [HLD](HLD.md) · [LLD](LLD.md) · [Decisions](DECISIONS.md)
 
-**[Chapter 3 complete](CHAPTER-03.md). Next up is Chapter 4, PostgreSQL storage.** [Build tutorial](CHAPTER-02.md) · [Requirements and acceptance checks](REQUIREMENTS.md)
+**[Chapter 4 complete](CHAPTER-04.md). Next up is Chapter 5, the execution engine.** [Requirements](REQUIREMENTS.md)
 
 Use the same learning loop each time. Predict a change in R17, locate the component that owns it, implement the permanent contract, inspect the result and update the diagrams. No separate business application is required.
 
@@ -28,6 +28,6 @@ Use the same learning loop each time. Predict a change in R17, locate the compon
 - **After Chapter 10** · An installable embedded Boot starter.
 - **After Chapter 12** · A documented portfolio release with measured limits.
 
-## Direct Chapter 4
+## Direct Chapter 5
 
-Decide schema ownership and how to encode versioned payloads. Demonstrate a rollback between recording a successful step and creating its successor.
+Resolve the pinned handler, load input and prior outputs, invoke one handler outside any database transaction and commit the result through the store. Keep worker claims separate until Chapter 6.
