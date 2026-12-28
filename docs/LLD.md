@@ -1,0 +1,155 @@
+# Chronos · Chapter 1 · Low-level design
+
+[System overview](HLD.md) · [Roadmap](ROADMAP.md) · [Decisions](DECISIONS.md)
+
+This is an implementation contract for Chapters 2–12. Names and signatures below describe the target. Today the prototype has four domain types and one Boot configuration class.
+
+## 1. Start from the code we have
+
+| Current class | Keep | Planned change |
+|---|---|---|
+| WorkflowDefinition | Immutable ordered steps and unique names | Add version, activity references, wait steps and per-step policies |
+| WorkflowRun | Snapshot, index and outcome validation | Add explicit status and revision. Extract the transition rules as the number of commands grows. |
+| StepOutcome | Typed success and failure | Add output and failure classification. Execution identity belongs on the report envelope. |
+| WorkflowRegistry | Immutable shared lookup | Lookup by name and version. Validate handlers at startup. |
+
+ChronosAutoConfiguration connects these four types to Spring. The current registry and transition checks remain useful during the module move.
+
+**Inspect the prototype** · Run `mvn test` from the project root. In WorkflowRun.apply, break at the comparison of expected and reported step names. Run WorkflowTransitionTest in debug mode. An unexpected name throws before any new snapshot is produced. Today a failure stops immediately. Later the coordinator will consult the retry policy before deciding a failure is final.
+
+## 2. Maven dependencies and class ownership
+
+Arrows mean “depends on”. The engine defines the storage interfaces it needs. JDBC supplies their implementation.
+
+```mermaid
+flowchart TD
+    Starter[chronos-spring-boot-starter] --> Boot[chronos-spring-boot-autoconfigure]
+    Starter --> JDBC[chronos-storage-jdbc]
+    Boot --> Engine[chronos-engine]
+    Boot --> JDBC
+    JDBC --> Engine
+    Engine --> Core[chronos-core]
+```
+
+| Module | Proposed packages under dev.chronos | Main responsibilities |
+|---|---|---|
+| core | core, api | WorkflowDefinition, StepSpec, WorkflowRun, StepOutcome, WorkflowRegistry, ChronosClient, Activity, RetryPolicy, pure transition rules |
+| engine | engine, engine.store | DefaultChronosClient, RunCoordinator, TaskWorker, DueWaitProcessor, TransactionRunner and repository interfaces |
+| storage-jdbc | jdbc | SQL, row mapping, migrations and transaction implementation using one host DataSource |
+| spring-boot-autoconfigure | boot | ChronosAutoConfiguration, typed settings, conditional default beans and SmartLifecycle worker control |
+| spring-boot-starter | dependency descriptor only | Pull in Boot integration, JDBC support and the PostgreSQL driver. Host supplies its database configuration. |
+
+The parent aggregates builds. No executable server or sample application. Lower layers never import Boot classes. Keep existing Java package names during the move where practical.
+
+## 3. Public API and internal contracts
+
+Target Java sketch, intentionally incomplete. Host code sees the client and activity types. SQL, locks and claim generations stay internal.
+
+```java
+interface ChronosClient {
+    UUID start(StartRequest request);
+    Optional<RunView> inspect(UUID runId);
+    List<RunEvent> history(UUID runId, long afterSequence, int limit);
+    SignalResult signal(UUID runId, Signal signal);
+    CancelResult cancel(UUID runId, String requestId);
+}
+
+interface Activity {
+    String name();
+    StepOutcome execute(ActivityContext context);
+}
+```
+
+- StartRequest contains a definition name, explicit version, business key and versioned input payload. Return the run ID only after the start is committed. Use a separate engine transaction. If the host must commit a business write and a start together, that needs an explicit integration contract outside v1.
+- StepSpec is either an activity step with a stable step ID, handler name, retry and timeout policy and optional corrective handler, or a wait step with a signal key, deadline and timeout policy. Validate names, references and bounded durations before accepting work.
+- ActivityContext provides run ID, step ID, attempt number, logical operation ID, input and read-only earlier outputs. Store small JSON values with schema versions. Keep handler behavior compatible with pinned plans.
+- A report wraps task ID, worker ID, generation and StepOutcome. A success carries an output. A failure carries a sanitized reason and a category such as transient, permanent or uncertain. Unknown remote outcome requires reconciliation unless repeat safety is established.
+- RunView exposes status, next index, current step if present, failure summary and revision. Missing run IDs yield an empty lookup. Unknown plan versions and conflicting idempotency keys are explicit errors.
+- Internally, a decision takes a locked snapshot, command, policy and an explicit time. It returns a new snapshot, event and zero or one next action. The coordinator applies these writes in one transaction. The pure decision never calls a handler.
+
+## 4. State transitions
+
+The cursor counts the successful forward steps. On a failed step the cursor stays put. Compensation walks successful forward results backwards using separate corrective tasks. It does not erase the original history.
+
+```mermaid
+stateDiagram-v2
+    [*] --> ACTIVE
+    ACTIVE --> ACTIVE: advance or retry
+    ACTIVE --> WAITING: enter wait
+    WAITING --> ACTIVE: signal or allowed timeout
+    WAITING --> FAILED: timeout without cleanup
+    WAITING --> COMPENSATING: timeout with cleanup
+    ACTIVE --> COMPLETED: final success
+    ACTIVE --> FAILED: permanent failure without cleanup
+    ACTIVE --> COMPENSATING: failure with cleanup
+    ACTIVE --> CANCELLING: cancel
+    WAITING --> CANCELLING: cancel
+    CANCELLING --> CANCELLED: safe to close
+    CANCELLING --> COMPENSATING: cleanup required
+    COMPENSATING --> FAILED: failure cleanup finished
+    COMPENSATING --> CANCELLED: cancellation cleanup finished
+    ACTIVE --> REVIEW: uncertain effect
+    CANCELLING --> REVIEW: unresolved call
+    COMPENSATING --> REVIEW: cleanup exhausted
+```
+
+The diagram shows the main paths. A first wait can start in WAITING. A last wait can complete directly when resolved. Missing plan versions and unresolved effects can park any nonterminal run in REVIEW. REVIEW parks work pending an explicit audited operator decision. Do not automatically resume uncertain calls. COMPLETED, FAILED and CANCELLED are final. Reject stale commands, preserve accepted duplicate receipts and never advance twice.
+
+**Task states** · READY → LEASED → SUCCEEDED. A transient failure returns the same task to READY with a future due time. A permanent failure sets FAILED. Cancellation can mark unclaimed work CANCELLED. Lease recovery replaces the owner and increments the generation if repeat-safe. Uncertain work can be parked as BLOCKED for review. A run has at most one outstanding sequential task or one unresolved wait.
+
+## 5. PostgreSQL model
+
+```mermaid
+erDiagram
+    WORKFLOW_RUN ||--o{ WORKFLOW_TASK : schedules
+    WORKFLOW_RUN ||--|{ RUN_EVENT : records
+    WORKFLOW_RUN ||--o{ WORKFLOW_WAIT : suspends
+    WORKFLOW_RUN ||--o{ RUN_SIGNAL : receives
+    WORKFLOW_WAIT o|--o| RUN_SIGNAL : consumes
+```
+
+Plans and handler implementations live in the deployment. PostgreSQL stores the exact plan reference, not executable code. Use UUID primary keys for runs and tasks, bigint counters, timestamptz deadlines from the database clock and JSONB for bounded versioned data.
+
+| Table | Fields and keys |
+|---|---|
+| workflow_run | id PK, name, definition_version, business_key, request_fingerprint, input, status, next_index, revision, failure, terminal_target, created_at, updated_at. Unique (name, business_key) across versions. |
+| workflow_task | id PK, run_id FK, step_index, step_id, direction, state, available_at, attempt, owner, generation, lease_until, output, last_error. Unique (run_id, direction, step_index). Task ID is the stable operation ID. |
+| run_event | run_id FK, sequence, kind, task_id when relevant, attempt, request_id when relevant, detail, occurred_at. PK (run_id, sequence). Sequence equals the resulting run revision. |
+| workflow_wait | run_id FK, step_index, signal_key, due_at, state, consumed_delivery_id. PK (run_id, step_index). A timed sleep uses a deadline alone. |
+| run_signal | run_id FK, delivery_id, signal_key, payload, received_at, disposition. PK (run_id, delivery_id). A matching delivery may be consumed at most once. |
+
+**Constraints and indexes**
+
+- Enforce nonnegative cursor and counters. A leased task requires owner and expiry. Validate the cursor against the pinned plan in the engine.
+- Index ready tasks by (available_at, id), leased tasks by (lease_until, id), and unresolved waits by (due_at, run_id), each filtered by state. Use a partial unique index on run_id for outstanding tasks, another for open waits. Serialize cross-table checks on the run row.
+- Record consumed deliveries with a unique (run_id, consumed_delivery_id) reference to run_signal. Deduplicate cancellation requests through a unique event key (run_id, kind, request_id) for non-null IDs.
+- Keep one event per committed business transition. A claim or reclaim records an attempt event. Heartbeats update lease metadata alone. A rollback leaves no partial history.
+- Use a dedicated schema and versioned SQL migrations applied before workers start. Preserve keys and receipts through the documented retry horizon. Do not purge unfinished runs.
+
+## 6. Transaction boundaries and ordering
+
+All operations that change a run acquire its row first, then its task or wait, then any matching signal. A worker can select a candidate run via a join ordered by due time with FOR UPDATE OF the run alias SKIP LOCKED. Recheck eligibility under the lock. Keep batches small. Heartbeats may update a task alone with an owner and generation predicate and never acquire the run afterward.
+
+| Transaction | Checks and writes before commit |
+|---|---|
+| Start | Validate definition and input. Insert by unique business key. On conflict compare version and canonical payload fingerprint, return existing ID if equal or reject. Insert start event and initial task or wait together. |
+| Claim | Check run status and ready time or expired lease. Verify repeat safety and remaining budget. Set owner, new generation, lease expiry and increment attempt. Record the claim. |
+| Invoke | **Outside all database transactions.** Resolve the handler, call it with stable task ID, and renew the lease for long work. A timeout cannot prove that a remote side effect stopped. |
+| Finish | Verify run position, direction, task state, owner, generation and unexpired lease. On success persist output, mark task succeeded, update run and append event. Insert the next task or wait in this same transaction unless terminal. |
+| Retry | On eligible failure store the reason and a bounded jittered delay, release ownership and preserve index and operation ID. Exhaustion follows failure policy. |
+| Signal or deadline | Deduplicate delivery, store early signals, and atomically resolve the first eligible match. Check stored signals on wait entry. Under the run lock, a matching signal accepted before the deadline wins. At or after the deadline timeout wins. Record late inputs without scheduling duplicate work. |
+| Cancel | Lock the run, persist intent and stop issuing forward tasks. Cancel unclaimed work and unresolved waits. If already leased, capture a known effect before cleanup or enter REVIEW on uncertainty. |
+| Compensate | Use reverse order over successful compensable steps. Create one corrective task at a time with its own stable ID. Finish at the recorded terminal target. Escalate exhausted cleanup to REVIEW. |
+
+**Worked race** · R17 has completed A. Worker W1 owns B generation 1. Its lease expires. W2 reclaims repeat-safe B as generation 2. W1 eventually reports success. Its update must affect zero current claims. No event, cursor change or C task is allowed from W1. Only a valid current report may commit the B → C transition.
+
+## 7. How to verify the design
+
+1. Apply a success twice against the advanced snapshot. Expect one cursor movement.
+2. Submit a duplicate business key concurrently. Expect one run, one initial task and the same ID returned to matching callers.
+3. Fail the transaction after updating the cursor but before inserting C. Expect neither change to commit.
+4. Kill a worker after an independent receiver committed an effect. Count attempts separately from receiver receipts.
+5. Race a due deadline with a matching signal. Check one resolution and one continuation.
+6. Upgrade the definition while an old run waits. Confirm the original version is used or parked safely.
+
+Only the first behavior is covered by the current prototype. Verify database behavior on PostgreSQL, including the locking and rollback cases, when the adapter exists.

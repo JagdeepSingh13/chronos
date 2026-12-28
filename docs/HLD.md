@@ -1,0 +1,127 @@
+# Chronos · Chapter 1 · High-level design
+
+[Roadmap](ROADMAP.md) · [Low-level design](LLD.md) · [Design decisions](DECISIONS.md) · [Walk through a crash](trace.html)
+
+**Design target for v1.** Today the Java prototype represents ordered steps and run snapshots, checks outcomes, and discovers definitions in Spring Boot. Every persistence, execution and recovery feature below is planned.
+
+## 1. Start with the problem
+
+Imagine a Java method that calls A, then B, then C. The JVM knows which instruction to run next while the method is alive. Kill the process and that position disappears. Starting the method again from the top could repeat work.
+
+Chronos will let a host describe those calls as **named steps**. At each boundary it will save which steps succeeded and what should happen next. On restart a worker can read the next task. Recovery happens at step boundaries. An interrupted Java method starts again at its entry point.
+
+| Word | Meaning in this design | For our trace |
+|---|---|---|
+| Definition | A versioned plan shared across runs | D version 1 contains A → B → C |
+| Run | One execution of that plan | R17 |
+| Activity | Host code that performs a step | The Java handler for B |
+| Task | Durable instruction to do that work | R17, forward, B |
+| Attempt | One claim of that task by a worker | B attempt 1, then attempt 2 |
+| Snapshot | Current position and status | One successful step, ready for B |
+| History | Ordered record of accepted changes | A completed, B claimed, B reclaimed |
+| Lease | Time-limited permission to finish a task | Worker 1 owns B until its deadline |
+
+**Key distinction.** B can have two attempts while R17 still contains only one logical B task. We use this distinction to recover from crashes.
+
+## 2. What the library promises
+
+A developer registers a versioned plan and Java handlers as Spring beans. They start a run with a stable business key and input, get a run ID after the start transaction commits, and can inspect its progress. The engine executes steps in order, exposes outputs to later steps, waits for signals or deadlines, retries eligible failures and runs explicitly defined corrective actions.
+
+The host owns authentication, authorization, business rules, database access credentials, external clients and any HTTP endpoints. Chronos owns durable coordination within one trusted application and database namespace. Each replica runs the same library and compatible definitions. All replicas down means work pauses. Overdue work becomes eligible when a compatible replica returns.
+
+**First release constraints**
+
+- Sequential workflows with explicit step boundaries. No arbitrary Java stack restoration, parallel graphs, distributed database or separate orchestration server.
+- PostgreSQL holds authoritative current state. History supports diagnosis. Recovery reads current rows without rerunning completed code.
+- At-least-once delivery for recoverable work while workers and storage are available and retry policy permits. External operations may repeat. Exactly-once external effects require a suitable receiver contract.
+- A committed start survives loss of the application process, assuming the database preserves the commit. Database backup, failover and disaster recovery belong to the host.
+- Bound worker concurrency, payload sizes and retry counts. Avoid network calls while a database transaction is open. Measure performance before publishing throughput or latency claims.
+
+## 3. Where the pieces live
+
+```mermaid
+flowchart TD
+    subgraph J["Host application · one JVM per replica"]
+        H["Host code"] --> C["ChronosClient"]
+        C --> R["Versioned definition registry"]
+        C --> S["Run coordinator"]
+        W["Worker loop"] --> S
+        W --> R
+        W --> A["Host activity handler"]
+        A -->|outcome| W
+        T["Timer and signal processing"] --> S
+        S --> P["Pure transition rules"]
+        S --> JDB["Spring JDBC storage"]
+    end
+    JDB --> DB[("Shared PostgreSQL")]
+    A --> E["External service, if needed"]
+```
+
+Read the picture in two passes. First follow the host through the client to storage. That path accepts work. Then follow the worker through the coordinator to claim work, out to the handler, and back to the coordinator to commit the outcome. The caller can disconnect between the two passes.
+
+| Component | Responsibility | Deliberate boundary |
+|---|---|---|
+| Boot integration | Discover beans, validate configuration and manage threads | No business decisions |
+| Registry | Resolve a pinned plan and compatible handler names | No per-run cursor |
+| Client | Start, inspect, signal and request cancellation | No handler invocation |
+| Coordinator | Lock current records, call rules and commit changes together | No remote I/O |
+| Transition rules | Decide the next snapshot and required work from current state and input | No SQL, Spring or system clock |
+| Worker | Claim, invoke, renew lease and report outcome | Never advance the cursor directly |
+| JDBC adapter | Store runs, tasks, waits, signals and events under one transaction | No independent commits inside repositories |
+
+## 4. Follow R17 from submission to completion
+
+1. **Register.** At startup the host supplies D v1 and its handlers. Every replica checks that names are unique and handlers exist.
+2. **Start.** The client resolves D v1. One transaction writes R17 at index 0, the start event and task A. The client returns R17. A repeated start with the same key and matching request returns R17 again.
+3. **Claim.** A worker briefly locks the ready work, records ownership and commits. Other workers can claim other runs.
+4. **Execute.** The worker invokes A outside that transaction. It passes input, earlier results and a stable operation ID.
+5. **Advance.** One transaction verifies ownership, records A’s result, advances the cursor to 1, appends history and creates B. If the commit fails, none of those updates becomes visible.
+6. **Continue.** B and C follow the same path. Completing C commits index 3 and COMPLETED with no further task.
+
+| Committed checkpoint | Successful prefix | Current work | What a restart sees |
+|---|---|---|---|
+| Start | Empty | A ready | Claim A |
+| A committed | A | B ready | Claim B |
+| B claimed | A | B leased | Wait for expiry or completion |
+| B committed | A, B | C ready | Claim C |
+| C committed | A, B, C | None | Leave R17 alone |
+
+## 5. The hardest crash
+
+```mermaid
+sequenceDiagram
+    participant W1 as Worker 1
+    participant DB as PostgreSQL
+    participant X as External receiver
+    participant W2 as Worker 2
+    W1->>DB: Claim B, generation 1, commit
+    W1->>X: Apply operation R17/forward/B
+    X-->>W1: Receipt 42
+    Note over W1,DB: Worker 1 crashes before saving the receipt
+    W2->>DB: After expiry reclaim B, generation 2
+    W2->>X: Repeat operation R17/forward/B
+    X-->>W2: Return saved receipt 42 if deduplication is supported
+    W2->>DB: Verify generation 2, finish B and enqueue C atomically
+```
+
+Two identifiers solve different problems. **Generation changes** on every claim so a late worker cannot overwrite newer database state. **Operation ID stays fixed** so a cooperating receiver can recognize a repeat. Rejecting an old database write cannot undo an outside call. When the effect is uncertain and unsafe to repeat, pause for review and reconcile it before continuing.
+
+## 6. Long waits, failures and cancellation
+
+| Situation | Design response |
+|---|---|
+| Temporary handler failure | Store the next eligible time and release the worker. Retry the same task within its budget. |
+| Permanent failure or exhausted retries | Keep the cursor at the unfinished step. Fail or start configured compensation. |
+| Wait for approval | Persist a wait and release the thread. A matching signal or due deadline may resolve it once. |
+| Cancellation during a call | Stop scheduling new forward work. Resolve the in-flight result before deciding what needs compensation. |
+| Corrective action fails | Retry the corrective task within its policy, then park for review. |
+| Old plan unavailable | Keep the pinned version and pause for review. Never switch an active run silently. |
+| Database unavailable | Stop claiming. A lost acknowledgment requires checking committed state before retry. |
+
+## 7. Scale and operate
+
+Start with one JVM. Add replicas against the same database using short claims and per-run serialization. The ceiling depends on database contention, connection pool capacity and handler latency. Leave connections for host traffic. Shut down by stopping claims, allowing bounded time for in-flight work, then letting unfinished leases expire.
+
+Measure queue age, end-to-end run duration, execution time, retries, expired claims and review backlog. Include run IDs in access-controlled logs, never as unbounded metric labels. Store small versioned payloads, redact errors, and keep credentials out of history. Retain start keys, operation receipts and signal IDs through the full retry and reconciliation window.
+
+**Design checkpoint.** If the JVM disappears immediately after B has committed, which durable record causes C to run? If it disappears just before B commits, why might the receiver see B twice? The [LLD](LLD.md) defines the transactions that make those answers precise.

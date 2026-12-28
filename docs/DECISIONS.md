@@ -1,0 +1,30 @@
+# Chronos · Design decisions
+
+[HLD](HLD.md) · [LLD](LLD.md) · [Roadmap](ROADMAP.md)
+
+## Existing prototype
+
+M0 established immutable step definitions, a per-run cursor and one read-only registry per Spring context. M1 added typed outcomes and an immutable transition on WorkflowRun. Invalid outcomes raise an exception. A matching failure currently stops the run. These rules are verified in the existing code.
+
+## Chapter 1 · Proposed v1 baseline
+
+| Choice | Why | Cost or condition to revisit |
+|---|---|---|
+| Embedded Spring Boot library | The host already provides a JVM, configuration and a database. | Workers stop with it. Independent scaling may justify a remote service later. |
+| Explicit sequential steps | Progress has an inspectable boundary. The cursor counts successful forward steps. | A long handler must be split to gain finer recovery. Parallel graphs need a different position model. |
+| Current snapshot plus ordered audit history | Recovery reads the current rows. Developers can inspect accepted changes. | Every business transition must keep both consistent. History alone need not reconstruct a run. |
+| PostgreSQL for state and pending work | One transaction can commit completion and enqueue the next step. | Polling and lock contention consume database capacity. Measure before adding a broker. |
+| Separate logical task and attempt identities | Stable task ID helps receivers deduplicate. Changing claim generation rejects stale writes. | External systems need repeat safety or an explicit reconciliation path. |
+| Explicit version on every start | A deployment cannot silently change the meaning of an index. | Keep old plan and handler versions available until old runs finish. |
+| Five Maven modules | Keeps rules, runtime, SQL and framework plumbing independently usable. | More build configuration. Preserve existing packages to limit churn. |
+| One trusted application per namespace | Keeps authorization and database ownership with the host. | Multi-tenant isolation would require new keys and access controls. |
+| One business key per workflow name across versions | Retries cannot silently create a second run after deployment. | Pin the requested version. Use a fresh key for intentionally new work. |
+
+## Choices to review before implementation
+
+- Chapter 3 · Decide the payload codec, compatible schema policy, and maximum payload size.
+- Chapter 4 · Choose schema naming and migration ownership with the host. Define how long deduplication keys must survive.
+- Chapter 7 · Pick lease duration, heartbeat interval, concurrency and shutdown grace period from handler behavior and pool capacity.
+- Chapter 9 · Specify operator permissions and evidence required to resolve uncertain external effects.
+
+When revising a decision, record the failure that motivates it, options considered, the new invariant, and which chapter will demonstrate it.
