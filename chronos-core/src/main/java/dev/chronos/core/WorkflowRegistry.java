@@ -1,6 +1,7 @@
 package dev.chronos.core;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,10 +27,26 @@ public final class WorkflowRegistry {
     /** Validate references against the names already indexed by the client. */
     public void validate(WorkflowKey key, Set<String> handlers) {
         var plan = find(key).orElseThrow(() -> new IllegalArgumentException("Unknown workflow: " + key));
+        missingHandler(plan, handlers).ifPresent(name -> {
+            throw new IllegalArgumentException("Missing handler: " + name);
+        });
+    }
+
+    /** A worker may share the queue with deployments running other plan versions. */
+    public Set<WorkflowKey> runnableKeys(Set<String> handlers) {
+        var keys = new HashSet<WorkflowKey>();
+        for (var plan : definitions.values()) {
+            if (missingHandler(plan, handlers).isEmpty()) keys.add(plan.key());
+        }
+        return Set.copyOf(keys);
+    }
+
+    private Optional<String> missingHandler(WorkflowDefinition plan, Set<String> handlers) {
         for (var step : plan.steps()) {
             if (step instanceof StepSpec.Call call && !handlers.contains(call.handler())) {
-                throw new IllegalArgumentException("Missing handler: " + call.handler());
+                return Optional.of(call.handler());
             }
         }
+        return Optional.empty();
     }
 }

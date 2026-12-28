@@ -2,7 +2,7 @@
 
 [HLD](HLD.md) · [LLD](LLD.md) · [Decisions](DECISIONS.md)
 
-**[Chapter 5 complete](CHAPTER-05.md). Before Chapter 6, [follow a real run](CODE-MAP.md).** [Requirements](REQUIREMENTS.md)
+**[Chapter 6 complete](CHAPTER-06.md)** · [Follow the code](CODE-MAP.md) · [Requirements](REQUIREMENTS.md)
 
 Use the same learning loop each time. Predict a change in R17, locate the component that owns it, implement the permanent contract, inspect the result and update the diagrams. No separate business application is required.
 
@@ -28,6 +28,6 @@ Use the same learning loop each time. Predict a change in R17, locate the compon
 - **After Chapter 10** · An installable embedded Boot starter.
 - **After Chapter 12** · A documented portfolio release with measured limits.
 
-## Direct Chapter 6
+## Next · Chapter 7
 
-Generalize the per-run reservation into queue-wide due selection. Use short row locks, skip busy runs and prove competing workers cannot finish a stale claim.
+Give a Spring-managed worker a bounded number of execution slots. Claim work only when a slot is available, renew active leases and stop taking work during shutdown. Keep the manual tick methods available.

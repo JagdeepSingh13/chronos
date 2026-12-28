@@ -14,6 +14,8 @@ public interface ChronosClient {
     UUID start(StartRequest request);
     /** Execute at most one due step. Empty when no task is ready. */
     Optional<RunView> tick(UUID runId);
+    /** Execute one due step from any supported run. Empty if none can be claimed now. */
+    Optional<RunView> tickNext();
     Optional<RunView> inspect(UUID runId);
     /** Pass -1 for the first page. Sequence zero is the start event. */
     List<RunEvent> history(UUID runId, long afterSequence, int limit);

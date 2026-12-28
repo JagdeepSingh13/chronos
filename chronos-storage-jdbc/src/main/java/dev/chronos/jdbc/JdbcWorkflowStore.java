@@ -11,6 +11,7 @@ import java.sql.SQLException;
 import java.util.*;
 import javax.sql.DataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -22,6 +23,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
 
     private final String owner = UUID.randomUUID().toString();
     private final JdbcTemplate jdbc;
+    private final NamedParameterJdbcTemplate queue;
     private final TransactionTemplate transaction;
     private final WorkflowRegistry registry;
     private final JsonMapper json = JsonMapper.builder().build();
@@ -29,6 +31,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     public JdbcWorkflowStore(DataSource source, WorkflowRegistry registry) {
         this.registry = registry;
         jdbc = new JdbcTemplate(source);
+        queue = new NamedParameterJdbcTemplate(jdbc);
         transaction = new TransactionTemplate(new JdbcTransactionManager(source));
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -80,26 +83,55 @@ public final class JdbcWorkflowStore implements WorkflowStore {
 
     @Override
     public Optional<Invocation> reserve(UUID id) {
-        if (TransactionSynchronizationManager.isActualTransactionActive()) {
-            throw new IllegalStateException("Call tick outside a host transaction");
-        }
-        return transaction.execute(tx -> {
-            var run = lock(id);
-            var current = run.currentCall();
-            if (current.isEmpty()) return Optional.empty();
-            var call = current.get();
-            var claim = claim(id, run.nextIndex(), call.id());
-            if (claim.isEmpty()) return Optional.empty();
+        requireOutsideTransaction();
+        return transaction.execute(tx -> reserveLocked(lock(id)));
+    }
 
-            var task = claim.get();
-            var context = new ActivityContext(id, call.id(), task.id(), task.attempt(),
-                    input(id), previousOutputs(id, run.nextIndex()));
-            long revision = run.revision() + 1;
-            jdbc.update("UPDATE chronos.workflow_run SET revision=?,updated_at=clock_timestamp() WHERE id=?",
-                    revision, id);
-            event(id, revision, "TASK_CLAIMED", call.id());
-            return Optional.of(new Invocation(call.handler(), context, revision, task.generation()));
-        });
+    @Override
+    public Optional<Invocation> reserveNext(Set<WorkflowKey> supported) {
+        requireOutsideTransaction();
+        if (supported.isEmpty()) return Optional.empty();
+        // Spring binds each pair as two parameters in the SQL IN list.
+        var plans = supported.stream().map(key -> new Object[]{key.name(), key.version()}).toList();
+        return transaction.execute(tx -> lockNext(plans).flatMap(this::reserveLocked));
+    }
+
+    private void requireOutsideTransaction() {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Call tick or tickNext outside a host transaction");
+        }
+    }
+
+    // Lock the run first, just like finish. Another caller can skip it and claim a different run.
+    private Optional<WorkflowRun> lockNext(List<Object[]> plans) {
+        return queue.query("""
+                SELECT r.id, r.name, r.definition_version, r.next_index, r.revision, r.status, r.failure
+                FROM chronos.workflow_task t
+                JOIN chronos.workflow_run r ON r.id = t.run_id
+                WHERE t.state = 'READY' AND t.available_at <= statement_timestamp()
+                  AND r.status = 'ACTIVE' AND t.direction = 'FORWARD' AND t.step_index = r.next_index
+                  AND (r.name, r.definition_version) IN (:plans)
+                ORDER BY t.available_at, t.id
+                LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+                """, Map.of("plans", plans), this::snapshot).stream().findFirst();
+    }
+
+    private Optional<Invocation> reserveLocked(WorkflowRun run) {
+        var current = run.currentCall();
+        if (current.isEmpty()) return Optional.empty();
+        var call = current.get();
+        var id = UUID.fromString(run.id());
+        var claim = claim(id, run.nextIndex(), call.id());
+        if (claim.isEmpty()) return Optional.empty();
+
+        var task = claim.get();
+        var context = new ActivityContext(id, call.id(), task.id(), task.attempt(),
+                input(id), previousOutputs(id, run.nextIndex()));
+        long revision = run.revision() + 1;
+        jdbc.update("UPDATE chronos.workflow_run SET revision=?,updated_at=clock_timestamp() WHERE id=?",
+                revision, id);
+        event(id, revision, "TASK_CLAIMED", call.id());
+        return Optional.of(new Invocation(call.handler(), context, revision, task.generation()));
     }
 
     private record Claim(UUID id, int attempt, long generation) {}
@@ -192,7 +224,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         int changed = jdbc.update("""
                 UPDATE chronos.workflow_task SET state=?, output=?::jsonb, last_error=?,
                     owner=NULL, lease_until=NULL, available_at=clock_timestamp()+? * interval '1 millisecond'
-                WHERE id=? AND run_id=? AND step_index=? AND step_id=? AND state='LEASED'
+                WHERE id=? AND run_id=? AND step_index=? AND step_id=? AND direction='FORWARD' AND state='LEASED'
                   AND owner=? AND generation=? AND attempt=? AND lease_until > clock_timestamp()
                 """, state, output, error, delayMillis,
                 context.operationId(), context.runId(), run.nextIndex(), context.stepId(), owner,

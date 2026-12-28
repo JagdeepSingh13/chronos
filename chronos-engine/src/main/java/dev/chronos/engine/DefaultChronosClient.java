@@ -10,6 +10,7 @@ public final class DefaultChronosClient implements ChronosClient {
     private final WorkflowStore store;
     private final WorkflowRegistry registry;
     private final Map<String, Activity> handlers;
+    private final Set<WorkflowKey> supported;
 
     public DefaultChronosClient(WorkflowStore store, WorkflowRegistry registry, List<Activity> activities) {
         this.store = store;
@@ -22,6 +23,7 @@ public final class DefaultChronosClient implements ChronosClient {
             }
         }
         handlers = Map.copyOf(index);
+        supported = registry.runnableKeys(handlers.keySet());
     }
 
     @Override
@@ -32,14 +34,19 @@ public final class DefaultChronosClient implements ChronosClient {
 
     @Override
     public Optional<RunView> tick(UUID runId) {
-        var reserved = store.reserve(runId);
-        if (reserved.isEmpty()) return Optional.empty();
+        return store.reserve(runId).map(this::execute);
+    }
 
-        // The claim committed. No database transaction spans the host's code.
-        var task = reserved.get();
+    @Override
+    public Optional<RunView> tickNext() {
+        return store.reserveNext(supported).map(this::execute);
+    }
+
+    // Both entry points arrive here after the claim transaction commits.
+    private RunView execute(WorkflowStore.Invocation task) {
         var outcome = invoke(handlers.get(task.handler()), task.context());
         var updated = store.finish(task, outcome);
-        return Optional.of(view(updated));
+        return view(updated);
     }
 
     private StepOutcome invoke(Activity handler, ActivityContext context) {

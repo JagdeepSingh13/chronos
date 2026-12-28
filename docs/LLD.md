@@ -6,7 +6,7 @@ This is an implementation contract for Chapters 2–12. Names and signatures bel
 
 ## 1. Start from the code we have
 
-WorkflowDefinition holds typed steps and a WorkflowKey. WorkflowRegistry.find requires an exact version. Its validate method checks available handlers. WorkflowRun applies outcomes and derives wait entry. Transient failures with budget remaining stay active. Uncertain effects enter REVIEW. DefaultChronosClient.tick reserves one due task by run ID, invokes the host handler, and commits via JdbcWorkflowStore.finish. Retry dates are persisted. Autonomous workers, lease recovery and signal consumption remain future work.
+WorkflowDefinition holds typed steps and a WorkflowKey. WorkflowRegistry.find requires an exact version. Its validate method checks available handlers. WorkflowRun applies outcomes and derives wait entry. Transient failures with budget remaining stay active. Uncertain effects enter REVIEW. DefaultChronosClient.tick reserves one due task by run ID, invokes the host handler, and commits via JdbcWorkflowStore.finish. DefaultChronosClient.tickNext selects across supported versions. Both paths share reserveLocked, execute and finish. Retry dates are persisted. Autonomous workers, lease recovery and signal consumption remain future work.
 
 ## 2. Maven dependencies and class ownership
 
@@ -41,6 +41,7 @@ Current operations. Signal and cancellation APIs are deferred to Chapter 9. Host
 interface ChronosClient {
     UUID start(StartRequest request);
     Optional<RunView> tick(UUID runId);
+    Optional<RunView> tickNext();
     Optional<RunView> inspect(UUID runId);
     List<RunEvent> history(UUID runId, long afterSequence, int limit);
 }
@@ -122,7 +123,7 @@ Plans and handler implementations live in the deployment. PostgreSQL stores the 
 
 ## 6. Transaction boundaries and ordering
 
-All operations that change a run acquire its row first, then its task or wait, then any matching signal. A worker can select a candidate run via a join ordered by due time with FOR UPDATE OF the run alias SKIP LOCKED. Recheck eligibility under the lock. Keep batches small. Heartbeats may update a task alone with an owner and generation predicate and never acquire the run afterward.
+All operations that change a run acquire its row first, then its task or wait, then any matching signal. In [Chapter 6](CHAPTER-06.md), lockNext filters active runs by exact name and version pairs and ready forward tasks by cursor and database time. It orders by available_at and id, then takes one run with `FOR UPDATE OF r SKIP LOCKED`. Only READY tasks are eligible today. Expired lease recovery below is planned for Chapter 8. Recheck eligibility under the lock. Keep batches small. Heartbeats may update a task alone with an owner and generation predicate and never acquire the run afterward.
 
 | Transaction | Checks and writes before commit |
 |---|---|
@@ -146,4 +147,4 @@ All operations that change a run acquire its row first, then its task or wait, t
 5. Race a due deadline with a matching signal. Check one resolution and one continuation.
 6. Upgrade the definition while an old run waits. Confirm the original version is used or parked safely.
 
-The first three behaviors are checked through Chapter 4. Verify database behavior on PostgreSQL, including the locking and rollback cases, when the adapter exists.
+Run `./db verify` for the first three checks and Chapter 6 contention tests. Checks 4–6 require later chapters.

@@ -2,7 +2,7 @@
 
 [Requirements](REQUIREMENTS.md) · [Roadmap](ROADMAP.md) · [Low-level design](LLD.md) · [Design decisions](DECISIONS.md)
 
-**Design target for v1.** Today the Java prototype pins versioned plans, checks typed outcomes, enters waits and discovers definitions in Spring Boot. [Chapter 5](CHAPTER-05.md) adds caller-driven Spring activity execution with PostgreSQL result handoff. Background execution and automatic recovery remain planned.
+**Design target for v1.** Today the Java prototype pins versioned plans, checks typed outcomes, enters waits and discovers definitions in Spring Boot. [Chapter 5](CHAPTER-05.md) adds caller-driven Spring activity execution with PostgreSQL result handoff. [Chapter 6](CHAPTER-06.md) adds queue-wide selection with `tickNext()`. Background execution and automatic recovery remain planned.
 
 [Current implementation and source links](CODE-MAP.md). The sections below describe the longer-term target.
 

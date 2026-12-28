@@ -14,14 +14,14 @@ client.tick(id)          → empty, there is no more work
 In VS Code, use Cmd+P to find a file and Cmd+Shift+O to find a method. Follow these lines in [DefaultChronosClient](../chronos-engine/src/main/java/dev/chronos/engine/DefaultChronosClient.java).
 
 ```java
-var reserved = store.reserve(runId);
-if (reserved.isEmpty()) return Optional.empty();
+// tick(id)
+return store.reserve(runId).map(this::execute);
 
-var task = reserved.get();
-var outcome = invoke(handlers.get(task.handler()), task.context());
-var updated = store.finish(task, outcome);
-return Optional.of(view(updated));
+// tickNext()
+return store.reserveNext(supported).map(this::execute);
 ```
+
+`map` calls `execute` only when a task was reserved. Both entry points share this method. It calls the handler and saves its result. See [Chapter 6](CHAPTER-06.md) for how the queue picks a run.
 
 | Stop here | What to inspect | Why |
 |---|---|---|
@@ -51,7 +51,7 @@ Use this table as a lookup when you have a question. The five Maven modules shar
 
 | Question | Open these files |
 |---|---|
-| What can my application ask Chronos to do? | [ChronosClient](../chronos-core/src/main/java/dev/chronos/api/ChronosClient.java) declares four operations. [StartRequest](../chronos-core/src/main/java/dev/chronos/api/StartRequest.java) carries the plan, business key and input. |
+| What can my application ask Chronos to do? | [ChronosClient](../chronos-core/src/main/java/dev/chronos/api/ChronosClient.java) declares five operations. [StartRequest](../chronos-core/src/main/java/dev/chronos/api/StartRequest.java) carries the plan, business key and input. |
 | Which version of the plan runs? | [WorkflowKey](../chronos-core/src/main/java/dev/chronos/core/WorkflowKey.java) identifies it. [WorkflowDefinition](../chronos-core/src/main/java/dev/chronos/core/WorkflowDefinition.java) holds its steps. [WorkflowRegistry](../chronos-core/src/main/java/dev/chronos/core/WorkflowRegistry.java) looks it up and checks handler names. |
 | What can a step do? | [StepSpec](../chronos-core/src/main/java/dev/chronos/core/StepSpec.java) describes a call or wait. [RetryPolicy](../chronos-core/src/main/java/dev/chronos/core/RetryPolicy.java) sets the attempt limit and delay. |
 | Where does my own Java code go? | Implement [Activity](../chronos-core/src/main/java/dev/chronos/api/Activity.java). Read [ActivityContext](../chronos-core/src/main/java/dev/chronos/api/ActivityContext.java). Return [StepOutcome](../chronos-core/src/main/java/dev/chronos/core/StepOutcome.java). |
@@ -66,6 +66,7 @@ Use this table as a lookup when you have a question. The five Maven modules shar
 - [WorkflowRunTest](../chronos-core/src/test/java/dev/chronos/core/WorkflowRunTest.java) checks valid snapshots. [WorkflowTransitionTest](../chronos-core/src/test/java/dev/chronos/core/WorkflowTransitionTest.java) checks ordering. [DomainModelTest](../chronos-core/src/test/java/dev/chronos/core/DomainModelTest.java) checks versions, waiting and retries.
 - [ChronosAutoConfigurationTest](../chronos-spring-boot-autoconfigure/src/test/java/dev/chronos/boot/ChronosAutoConfigurationTest.java) checks Spring discovery and overrides.
 - [PostgresStoreTest](../chronos-storage-jdbc/src/test/java/dev/chronos/jdbc/PostgresStoreTest.java) checks duplicate starts, stale reports, rollback, waits, large output and persistence.
+- [TaskQueueTest](../chronos-storage-jdbc/src/test/java/dev/chronos/jdbc/TaskQueueTest.java) checks competing owners, versions, delayed retries, stale completions and transaction boundaries.
 - [EngineTest](../chronos-spring-boot-starter/src/test/java/dev/chronos/EngineTest.java) runs the whole path. Its trace method prints committed events. Set breakpoints in the three methods from the README, then debug this test with PostgreSQL enabled. The terminal trace needs no IDE configuration.
 
 **Three IDs to keep separate.** The business key prevents duplicate submissions. The run ID identifies one execution. The operation ID identifies one task across its attempts. A new claim increments the generation to prevent an old owner from committing.

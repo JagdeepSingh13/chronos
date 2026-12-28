@@ -12,7 +12,7 @@ Read StepSpec. A Call identifies a step and the handler that performs it. Two di
 
 ## 3 · Read the public API in both directions
 
-- Host → ChronosClient. A StartRequest selects a version, supplies input and includes a stable business key for duplicate submissions. DefaultChronosClient implements start, tick, inspect and history.
+- Host → ChronosClient. A StartRequest selects a version, supplies input and includes a stable business key for duplicate submissions. DefaultChronosClient implements start, tick, tickNext, inspect and history.
 - Chronos → Activity. The host provides name() and execute(context). ActivityContext carries the run, step, earlier outputs, stable operation ID and current attempt. Return a StepOutcome using the step ID, even when the handler has a different name.
 
 One run can have many tasks. One task can have several attempts. The task keeps its operation ID across retries. A run revision counts accepted changes, including retries. It is independent of the workflow version.

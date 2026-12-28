@@ -4,9 +4,11 @@ import dev.chronos.api.ChronosClient.RunEvent;
 import dev.chronos.api.StartRequest;
 import dev.chronos.api.ActivityContext;
 import dev.chronos.core.StepOutcome;
+import dev.chronos.core.WorkflowKey;
 import dev.chronos.core.WorkflowRun;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** One transaction per write. The caller invokes the handler between reserve and finish. */
@@ -21,6 +23,9 @@ public interface WorkflowStore {
     record Invocation(String handler, ActivityContext context, long revision, long generation) {}
 
     Optional<Invocation> reserve(UUID id);
+
+    /** Skip busy runs and versions this caller cannot execute. */
+    Optional<Invocation> reserveNext(Set<WorkflowKey> supported);
 
     WorkflowRun finish(Invocation invocation, StepOutcome outcome);
 }

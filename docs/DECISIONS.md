@@ -44,3 +44,7 @@ Register the client and store through conditional @Bean methods. Spring assemble
 - WorkflowRegistry.validate takes the client's existing set of handler names instead of indexing the activity list again. This replaces resolve. The client validates once per start.
 - Oversized output after a handler runs is unsafe to repeat. Save a REVIEW decision instead of abandoning the claim.
 - Remaining risks include expired claims after a crash, unbounded total size of accumulated earlier outputs and no automatic wait resumption. Measure payload growth before scaling. The database stores supplied failure reasons, so handlers must avoid putting secrets in them.
+
+## Chapter 6 · Task selection
+
+Use the existing ready-task index and lock one run with SKIP LOCKED. A busy run can be overtaken. Both caller-driven tick methods use the same reservation and completion checks. Queue selection accepts only exact plan versions with all handlers available in this application. Leave expired leases alone until recovery policy is defined.

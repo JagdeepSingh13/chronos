@@ -4,6 +4,7 @@ import dev.chronos.api.*;
 import dev.chronos.core.*;
 import dev.chronos.engine.store.WorkflowStore;
 import dev.chronos.jdbc.ChronosSchema;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
@@ -22,12 +23,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @EnabledIfSystemProperty(named = "chronos.integration", matches = "true")
 class EngineTest {
+    // A unique plan name keeps queue ticks away from other tests and previous recordings.
+    private final WorkflowKey key = new WorkflowKey("engine-" + UUID.randomUUID(), 1);
+
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
     static class Host {
         @Bean
-        WorkflowDefinition plan() {
-            return new WorkflowDefinition(new WorkflowKey("engine", 1), List.of(
+        WorkflowDefinition plan(WorkflowKey key) {
+            return new WorkflowDefinition(key, List.of(
                     new StepSpec.Call("A", "read", new RetryPolicy(2, Duration.ZERO)),
                     new StepSpec.Call("B", "write", RetryPolicy.ONCE)));
         }
@@ -74,13 +78,15 @@ class EngineTest {
     }
 
     private StartRequest request(String value) {
-        return new StartRequest(new WorkflowKey("engine", 1), UUID.randomUUID().toString(), Map.of("value", value));
+        return new StartRequest(key, UUID.randomUUID().toString(), Map.of("value", value));
     }
 
     private ApplicationContextRunner host() {
         return new ApplicationContextRunner().withUserConfiguration(Host.class)
+                .withBean(WorkflowKey.class, () -> key)
                 .withPropertyValues("spring.datasource.url=jdbc:postgresql://127.0.0.1:55432/chronos",
                         "spring.datasource.username=chronos",
+                        "spring.datasource.hikari.connection-init-sql=SET lock_timeout = '3s'",
                         "spring.datasource.password=" + System.getenv("CHRONOS_DB_PASSWORD"));
     }
 
@@ -125,6 +131,66 @@ class EngineTest {
         store.finish(claim, result);
         assertThatThrownBy(() -> store.finish(claim, result)).isInstanceOf(IllegalStateException.class);
         assertThat(client.inspect(reserved).orElseThrow().nextIndex()).isOne();
+    }
+
+    @Test
+    void queueSkipsVersionsWithMissingHandlers() {
+        var v2 = new WorkflowKey(key.name(), 2);
+        var unavailable = new WorkflowDefinition(v2, List.of(new StepSpec.Call("A", "missing", RetryPolicy.ONCE)));
+        host().withBean("v2", WorkflowDefinition.class, () -> unavailable).run(app -> {
+            ChronosSchema.migrate(app.getBean(DataSource.class));
+            // Simulate a run submitted by a newer deployment that has the v2 handler.
+            var newer = app.getBean(WorkflowStore.class).start(new StartRequest(v2, "newer", Map.of()));
+            var client = app.getBean(ChronosClient.class);
+            var local = client.start(request("local"));
+            assertThat(client.tickNext().orElseThrow().runId()).isEqualTo(local);
+            assertThat(client.inspect(newer).orElseThrow().revision()).isZero();
+        });
+    }
+
+    @Test
+    void queue() {
+        host().run(app -> {
+            var source = app.getBean(DataSource.class);
+            ChronosSchema.migrate(source);
+            var client = app.getBean(ChronosClient.class);
+            var first = client.start(request("first"));
+            var second = client.start(request("second"));
+            if (System.getProperty("chronos.trace") != null) {
+                System.out.printf("Run 1 = %s%nRun 2 = %s%n", first, second);
+            }
+            skipLockedRun(source, client, first, second);
+            assertThat(client.inspect(first).orElseThrow().revision()).isZero();
+            assertThat(next(client, "Run 1 is free again", first).currentStep()).contains("B");
+            assertThat(next(client, "Run 2 has the older B", second).status()).isEqualTo(WorkflowStatus.COMPLETED);
+            assertThat(next(client, "Only Run 1 remains", first).status()).isEqualTo(WorkflowStatus.COMPLETED);
+            assertThat(client.tickNext()).isEmpty();
+            if (System.getProperty("chronos.trace") != null) System.out.println("Queue empty");
+        });
+    }
+
+    // Keep a separate connection open so a blocked queue query would time out.
+    private void skipLockedRun(DataSource source, ChronosClient client, UUID first, UUID second) throws SQLException {
+        try (var connection = source.getConnection()) {
+            connection.setAutoCommit(false);
+            try (var lock = connection.prepareStatement("SELECT id FROM chronos.workflow_run WHERE id=? FOR UPDATE")) {
+                lock.setObject(1, first);
+                lock.executeQuery().close();
+                assertThat(next(client, "Run 1 is locked", second).currentStep()).contains("B");
+            } finally {
+                connection.rollback();
+            }
+        }
+    }
+
+    private ChronosClient.RunView next(ChronosClient client, String reason, UUID expected) {
+        if (System.getProperty("chronos.trace") != null) System.out.println("\nclient.tickNext()   " + reason);
+        var view = client.tickNext().orElseThrow();
+        assertThat(view.runId()).isEqualTo(expected);
+        if (System.getProperty("chronos.trace") != null) {
+            System.out.printf("   %s   index=%d   status=%s%n", view.runId(), view.nextIndex(), view.status());
+        }
+        return view;
     }
 
     @Test

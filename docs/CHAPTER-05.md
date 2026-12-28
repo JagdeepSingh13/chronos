@@ -37,4 +37,4 @@ A declared transient failure with remaining budget makes the same task eligible 
 
 **Current limits** · Reservations last five minutes. There is no renewal or automatic reclaim yet. A crash, late finish or failed result commit can leave a task leased. Use short handlers during this chapter. Signals, cancellation and background polling remain on the roadmap. Oversized results go to REVIEW.
 
-[Roadmap](ROADMAP.md) · [Low-level design](LLD.md)
+[Next · Choose work from the queue](CHAPTER-06.md) · [Roadmap](ROADMAP.md) · [Low-level design](LLD.md)
