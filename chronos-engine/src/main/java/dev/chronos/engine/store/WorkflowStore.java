@@ -7,6 +7,7 @@ import dev.chronos.core.StepOutcome;
 import dev.chronos.core.WorkflowKey;
 import dev.chronos.core.WorkflowRun;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -17,6 +18,8 @@ public interface WorkflowStore {
     UUID start(StartRequest request);
 
     Optional<WorkflowRun> find(UUID id);
+
+    Optional<Map<String, String>> output(UUID id, String stepId);
 
     List<RunEvent> history(UUID id, long afterSequence, int limit);
 

@@ -12,20 +12,22 @@ case "${1:-}" in
   sql) shift; docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U chronos -d chronos "$@" ;;
   trace)
     scenario=${2:-hello}
+    test_class=EngineTest
     method=trace
     case "$scenario" in
       queue) method=queue ;;
+      annotations) test_class=AnnotatedWorkflowTest; method=annotations ;;
       hello|retry|reject|throw) ;;
-      *) echo "Choose hello, retry, reject, throw or queue"; exit 2 ;;
+      *) echo "Choose hello, retry, reject, throw, queue or annotations"; exit 2 ;;
     esac
     docker compose up -d --wait postgres
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
     mvn -q -pl chronos-spring-boot-starter -am -Dchronos.integration=true \
-      -Dchronos.trace="$scenario" "-Dtest=EngineTest#$method" -Dsurefire.failIfNoSpecifiedTests=false test >"$log" 2>&1 || { cat "$log" >&2; exit 1; }
+      -Dchronos.trace="$scenario" "-Dtest=$test_class#$method" -Dsurefire.failIfNoSpecifiedTests=false test >"$log" 2>&1 || { cat "$log" >&2; exit 1; }
     grep -q '^Run ' "$log" || { cat "$log" >&2; exit 1; }
     sed -n '/^Run /,$p' "$log" | grep -v ' INFO ' ;;
   verify) docker compose up -d --wait postgres
           mvn -Dchronos.integration=true verify ;;
-  *) echo "Usage: ./db up | stop | sql -c 'SELECT 1' | verify | trace [hello|retry|reject|throw|queue]"; exit 2 ;;
+  *) echo "Usage: ./db up | stop | sql -c 'SELECT 1' | verify | trace [hello|retry|reject|throw|queue|annotations]"; exit 2 ;;
 esac

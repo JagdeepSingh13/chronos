@@ -9,6 +9,10 @@
 
   <dependencies>
     <dependency>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+    </dependency>
+    <dependency>
       <groupId>dev.chronos</groupId>
       <artifactId>chronos-core</artifactId>
     </dependency>

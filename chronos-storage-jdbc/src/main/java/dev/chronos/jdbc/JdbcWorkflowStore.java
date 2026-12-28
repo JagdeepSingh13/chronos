@@ -72,6 +72,15 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     }
 
     @Override
+    public Optional<Map<String, String>> output(UUID id, String stepId) {
+        return jdbc.query("""
+                SELECT output FROM chronos.workflow_task
+                WHERE run_id=? AND step_id=? AND direction='FORWARD' AND state='SUCCEEDED'
+                  AND output IS NOT NULL AND output <> '{}'::jsonb
+                """, (rs, n) -> decode(rs.getString(1)), id, stepId).stream().findFirst();
+    }
+
+    @Override
     public List<RunEvent> history(UUID id, long afterSequence, int limit) {
         if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1 to 1000");
         return jdbc.query("""

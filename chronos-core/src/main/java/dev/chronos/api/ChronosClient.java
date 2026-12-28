@@ -12,6 +12,18 @@ public interface ChronosClient {
 
     /** Persist the run and first task. A matching duplicate request returns the same ID. */
     UUID start(StartRequest request);
+
+    /** Reuse a stable business key when the same submission may be delivered twice. */
+    UUID start(Class<?> workflow, String businessKey, Object input);
+
+    /** Each call creates a distinct run. */
+    default UUID start(Class<?> workflow, Object input) {
+        return start(workflow, UUID.randomUUID().toString(), input);
+    }
+
+    /** Read a successful annotated step's persisted return value, if present. */
+    <T> Optional<T> output(UUID runId, String stepId, Class<T> type);
+
     /** Execute at most one due step. Empty when no task is ready. */
     Optional<RunView> tick(UUID runId);
     /** Execute one due step from any supported run. Empty if none can be claimed now. */

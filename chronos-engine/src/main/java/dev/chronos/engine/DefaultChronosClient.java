@@ -11,8 +11,11 @@ public final class DefaultChronosClient implements ChronosClient {
     private final WorkflowRegistry registry;
     private final Map<String, Activity> handlers;
     private final Set<WorkflowKey> supported;
+    private final WorkflowCodec codec;
 
-    public DefaultChronosClient(WorkflowStore store, WorkflowRegistry registry, List<Activity> activities) {
+    public DefaultChronosClient(WorkflowStore store, WorkflowRegistry registry, List<Activity> activities,
+                                WorkflowCodec codec) {
+        this.codec = codec;
         this.store = store;
         this.registry = registry;
         var index = new HashMap<String, Activity>();
@@ -30,6 +33,16 @@ public final class DefaultChronosClient implements ChronosClient {
     public UUID start(StartRequest request) {
         registry.validate(request.workflow(), handlers.keySet());
         return store.start(request);
+    }
+
+    @Override
+    public UUID start(Class<?> workflow, String businessKey, Object input) {
+        return start(codec.request(workflow, businessKey, input));
+    }
+
+    @Override
+    public <T> Optional<T> output(UUID runId, String stepId, Class<T> type) {
+        return store.output(runId, stepId).map(payload -> codec.decode(payload, type));
     }
 
     @Override
