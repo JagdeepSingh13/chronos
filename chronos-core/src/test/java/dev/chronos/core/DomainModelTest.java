@@ -1,0 +1,64 @@
+package dev.chronos.core;
+
+import dev.chronos.api.StartRequest;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class DomainModelTest {
+    private final WorkflowDefinition v2 = new WorkflowDefinition(new WorkflowKey("D", 2), List.of(
+            new StepSpec.Call("A", "check", new RetryPolicy(2, Duration.ofSeconds(5))),
+            new StepSpec.Wait("X", "approved", Duration.ofHours(1)),
+            new StepSpec.Call("B", "finish", RetryPolicy.ONCE)));
+    private final WorkflowRun run = new WorkflowRun("17", v2, 0);
+
+    @Test
+    void requestsPinAnExactVersion() {
+        var v1 = new WorkflowDefinition("D", List.of("A", "B"));
+        var registry = new WorkflowRegistry(List.of(v1, v2));
+        var request = new StartRequest(v2.key(), "job-17", Map.of());
+        assertSame(v1, registry.find(v1.key()).orElseThrow());
+        assertSame(v2, registry.find(request.workflow()).orElseThrow());
+        assertTrue(registry.find(new WorkflowKey("D", 3)).isEmpty());
+    }
+
+    @Test
+    void retryChangesRevisionButKeepsTheCursorUntilSuccess() {
+        var error = new StepOutcome.Failure("A", "busy", StepOutcome.Kind.TRANSIENT);
+        var retry = run.apply(error, 1);
+        assertEquals(WorkflowStatus.ACTIVE, retry.status());
+        assertEquals(0, retry.nextIndex());
+        assertEquals(1, retry.revision());
+        assertTrue(retry.apply(error, 2).isFailed());
+        var waiting = retry.apply(new StepOutcome.Success("A", Map.of("result", "ok")), 2);
+        assertEquals(WorkflowStatus.WAITING, waiting.status());
+        assertEquals(1, waiting.nextIndex());
+        assertTrue(waiting.nextStep().isEmpty());
+        assertThrows(IllegalStateException.class, () -> waiting.apply(new StepOutcome.Success("X")));
+    }
+
+    @Test
+    void uncertainEffectsStopForReview() {
+        var unknown = run.apply(new StepOutcome.Failure("A", "lost reply", StepOutcome.Kind.UNCERTAIN));
+        assertEquals(WorkflowStatus.REVIEW, unknown.status());
+        assertTrue(unknown.nextStep().isEmpty());
+    }
+
+    @Test
+    void missingHandlerIsDetectedBeforeExecution() {
+        var registry = new WorkflowRegistry(List.of(v2));
+        var error = assertThrows(IllegalArgumentException.class, () -> registry.resolve(v2.key(), List.of()));
+        assertEquals("Missing handler: check", error.getMessage());
+    }
+
+    @Test
+    void rejectsInvalidPlansAndRequests() {
+        assertThrows(IllegalArgumentException.class, () -> new WorkflowKey("D", 0));
+        assertThrows(IllegalArgumentException.class, () -> new StartRequest(v2.key(), " ", Map.of()));
+        assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(0, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> new StepSpec.Wait("X", "go", Duration.ZERO));
+    }
+}

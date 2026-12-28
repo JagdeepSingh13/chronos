@@ -2,7 +2,7 @@
 
 [HLD](HLD.md) · [LLD](LLD.md) · [Decisions](DECISIONS.md)
 
-**Chapter 2 complete. Next up is Chapter 3, domain modeling and the public API.** [Build tutorial](CHAPTER-02.md) · [Requirements and acceptance checks](REQUIREMENTS.md)
+**[Chapter 3 complete](CHAPTER-03.md). Next up is Chapter 4, PostgreSQL storage.** [Build tutorial](CHAPTER-02.md) · [Requirements and acceptance checks](REQUIREMENTS.md)
 
 Use the same learning loop each time. Predict a change in R17, locate the component that owns it, implement the permanent contract, inspect the result and update the diagrams. No separate business application is required.
 
@@ -28,8 +28,6 @@ Use the same learning loop each time. Predict a change in R17, locate the compon
 - **After Chapter 10** · An installable embedded Boot starter.
 - **After Chapter 12** · A documented portfolio release with measured limits.
 
-## Direct Chapter 3
+## Direct Chapter 4
 
-Trace one start request through the proposed API in [LLD](LLD.md). Decide what identifies a workflow version, what a step receives, and how a failed run differs from one waiting to retry. Keep existing transition checks as regression coverage.
-
-Deferred until a concrete need appears are arbitrary Java replay, parallel graphs, a remote server, Kafka transport and a standalone dashboard.
+Decide schema ownership and how to encode versioned payloads. Demonstrate a rollback between recording a successful step and creating its successor.

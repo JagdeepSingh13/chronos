@@ -29,7 +29,7 @@ class WorkflowRunTest {
         var original = new ArrayList<>(List.of("A"));
         var plan = new WorkflowDefinition("D", original);
         original.clear();
-        assertEquals(List.of("A"), plan.steps());
+        assertEquals("A", plan.steps().getFirst().id());
         assertThrows(UnsupportedOperationException.class, () -> plan.steps().clear());
     }
 

@@ -2,6 +2,7 @@ package dev.chronos.boot;
 
 import dev.chronos.core.WorkflowDefinition;
 import dev.chronos.core.WorkflowRegistry;
+import dev.chronos.core.WorkflowKey;
 import dev.chronos.core.WorkflowRun;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -29,9 +30,9 @@ class ChronosAutoConfigurationTest {
                 .run(app -> {
                     assertThat(app).hasSingleBean(WorkflowRegistry.class);
                     var registry = app.getBean(WorkflowRegistry.class);
-                    var shared = registry.find("D").orElseThrow();
+                    var shared = registry.find(new WorkflowKey("D", 1)).orElseThrow();
                     assertThat(shared).isSameAs(plan);
-                    assertThat(registry.find("E")).isPresent();
+                    assertThat(registry.find(new WorkflowKey("E", 1))).isPresent();
                     assertThat(new WorkflowRun("17", shared, 0).nextStep()).contains("A");
                     assertThat(new WorkflowRun("18", shared, 2).nextStep()).contains("C");
                 });
@@ -39,14 +40,14 @@ class ChronosAutoConfigurationTest {
 
     @Test
     void allowsAnEmptyRegistry() {
-        context.run(app -> assertThat(app.getBean(WorkflowRegistry.class).find("D")).isEmpty());
+        context.run(app -> assertThat(app.getBean(WorkflowRegistry.class).find(new WorkflowKey("D", 1))).isEmpty());
     }
 
     @Test
     void rejectsAmbiguousNamesAtStartup() {
         context.withBean("one", WorkflowDefinition.class, () -> new WorkflowDefinition("D", List.of("A")))
                 .withBean("two", WorkflowDefinition.class, () -> new WorkflowDefinition("D", List.of("B")))
-                .run(app -> assertThat(app.getStartupFailure()).hasRootCauseMessage("Duplicate workflow name: D"));
+                .run(app -> assertThat(app.getStartupFailure()).hasRootCauseMessage("Duplicate workflow: WorkflowKey[name=D, version=1]"));
     }
 
     @Test

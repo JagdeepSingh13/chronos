@@ -2,27 +2,22 @@ package dev.chronos.core;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 
-/** The ordered steps shared by all runs of this workflow. */
-public record WorkflowDefinition(String name, List<String> steps) {
+public record WorkflowDefinition(WorkflowKey key, List<StepSpec> steps) {
     public WorkflowDefinition {
-        if (name.isBlank()) {
-            throw new IllegalArgumentException("Workflow name must not be blank");
-        }
-
+        Objects.requireNonNull(key);
         steps = List.copyOf(steps);
-        if (steps.isEmpty()) {
-            throw new IllegalArgumentException("A workflow needs at least one step");
-        }
-
+        if (steps.isEmpty()) throw new IllegalArgumentException("A workflow needs at least one step");
         var seen = new HashSet<String>();
-        for (String step : steps) {
-            if (step.isBlank()) {
-                throw new IllegalArgumentException("Step names must not be blank");
-            }
-            if (!seen.add(step)) {
-                throw new IllegalArgumentException("Duplicate step: " + step);
-            }
+        for (var step : steps) {
+            if (!seen.add(step.id())) throw new IllegalArgumentException("Duplicate step: " + step.id());
         }
+    }
+
+    /** Short form for version 1 with one same-named handler per step. */
+    public WorkflowDefinition(String name, List<String> names) {
+        this(new WorkflowKey(name, 1), names.stream()
+                .<StepSpec>map(id -> new StepSpec.Call(id, id, RetryPolicy.ONCE)).toList());
     }
 }

@@ -1,7 +1,7 @@
 # Chronos
 An embedded Spring Boot workflow engine under development.
 
-**Chapter 2 complete.** The Maven build now has five modules. Chapter 3 covers domain types and the public API. The current Java prototype registers definitions and applies reported outcomes to immutable run snapshots. Workers, PostgreSQL persistence, automatic recovery and worker lifecycle integration remain planned.
+**Chapter 3 complete.** [Follow the domain model and public API walkthrough](docs/CHAPTER-03.md). Chapter 4 adds persistent storage. The current Java prototype registers definitions and applies reported outcomes to immutable run snapshots. Workers, PostgreSQL persistence, automatic recovery and worker lifecycle integration remain planned.
 
 [Chapter 2 tutorial](docs/CHAPTER-02.md) · [Functional and non-functional requirements](docs/REQUIREMENTS.md)
 

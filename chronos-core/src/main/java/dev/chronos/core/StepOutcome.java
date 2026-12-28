@@ -1,16 +1,31 @@
 package dev.chronos.core;
 
-/** A report about one step. The run decides whether it can accept the report. */
+import java.util.Map;
+import java.util.Objects;
+
 public sealed interface StepOutcome {
     String step();
 
-    record Success(String step) implements StepOutcome {}
+    enum Kind { TRANSIENT, PERMANENT, UNCERTAIN }
 
-    record Failure(String step, String reason) implements StepOutcome {
+    record Success(String step, Map<String, String> output) implements StepOutcome {
+        public Success {
+            output = Map.copyOf(output);
+        }
+
+        public Success(String step) {
+            this(step, Map.of());
+        }
+    }
+
+    record Failure(String step, String reason, Kind kind) implements StepOutcome {
         public Failure {
-            if (reason.isBlank()) {
-                throw new IllegalArgumentException("Failure reason must not be blank");
-            }
+            Objects.requireNonNull(kind);
+            if (reason.isBlank()) throw new IllegalArgumentException("Failure reason must not be blank");
+        }
+
+        public Failure(String step, String reason) {
+            this(step, reason, Kind.PERMANENT);
         }
     }
 }

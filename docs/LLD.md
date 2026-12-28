@@ -2,20 +2,11 @@
 
 [System overview](HLD.md) · [Roadmap](ROADMAP.md) · [Decisions](DECISIONS.md)
 
-This is an implementation contract for Chapters 2–12. Names and signatures below describe the target. Today the prototype has four domain types and one Boot configuration class.
+This is an implementation contract for Chapters 2–12. Names and signatures below describe the target. Chapter 3 implements the [domain types and API contracts](CHAPTER-03.md). Payloads currently use immutable string maps. The public API uses UUIDs, while the pure snapshot accepts string IDs. The engine will pass the UUID string when constructing a snapshot.
 
 ## 1. Start from the code we have
 
-| Current class | Keep | Planned change |
-|---|---|---|
-| WorkflowDefinition | Immutable ordered steps and unique names | Add version, activity references, wait steps and per-step policies |
-| WorkflowRun | Snapshot, index and outcome validation | Add explicit status and revision. Extract the transition rules as the number of commands grows. |
-| StepOutcome | Typed success and failure | Add output and failure classification. Execution identity belongs on the report envelope. |
-| WorkflowRegistry | Immutable shared lookup | Lookup by name and version. Validate handlers at startup. |
-
-ChronosAutoConfiguration connects these four types to Spring. The five Maven modules are in place. Core owns the domain checks. Auto-configuration owns the Boot discovery resource and context checks.
-
-**Inspect the prototype** · Run `mvn test` from the project root. In WorkflowRun.apply, break at the comparison of expected and reported step names. Run WorkflowTransitionTest in debug mode. An unexpected name throws before any new snapshot is produced. Today a failure stops immediately. Later the coordinator will consult the retry policy before deciding a failure is final.
+WorkflowDefinition holds typed steps and a WorkflowKey. WorkflowRegistry.find requires an exact version. Its resolve method checks available handlers. WorkflowRun applies outcomes and derives wait entry. Transient failures with budget remaining stay active. Uncertain effects enter REVIEW. A worker, retry scheduling, signal consumption and storage remain future work.
 
 ## 2. Maven dependencies and class ownership
 

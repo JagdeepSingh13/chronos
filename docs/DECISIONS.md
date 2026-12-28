@@ -26,7 +26,7 @@ The root aggregates five modules and manages their versions. Each child declares
 
 ## Choices to review before implementation
 
-- Chapter 3 · Decide the payload codec, compatible schema policy, and maximum payload size.
+- Chapter 3 uses immutable string maps at the API boundary. Choose the persisted schema version and payload limits with the Chapter 4 codec.
 - Chapter 4 · Choose schema naming and migration ownership with the host. Define how long deduplication keys must survive.
 - Chapter 7 · Pick lease duration, heartbeat interval, concurrency and shutdown grace period from handler behavior and pool capacity.
 - Chapter 9 · Specify operator permissions and evidence required to resolve uncertain external effects.

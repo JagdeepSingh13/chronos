@@ -50,8 +50,8 @@ class WorkflowTransitionTest {
 
     @Test
     void rejectsInconsistentSnapshots() {
-        assertThrows(IllegalArgumentException.class, () -> new WorkflowRun("17", definition, 3, Optional.of("error")));
-        assertThrows(IllegalArgumentException.class, () -> new WorkflowRun("17", definition, 1, Optional.of(" ")));
+        assertThrows(IllegalArgumentException.class, () -> new WorkflowRun("17", definition, 3, 3, WorkflowStatus.FAILED, Optional.of("error")));
+        assertThrows(IllegalArgumentException.class, () -> new WorkflowRun("17", definition, 1, 1, WorkflowStatus.FAILED, Optional.of(" ")));
         assertThrows(IllegalArgumentException.class, () -> new Failure("B", " "));
     }
 }

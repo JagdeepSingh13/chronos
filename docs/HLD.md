@@ -2,7 +2,7 @@
 
 [Requirements](REQUIREMENTS.md) · [Roadmap](ROADMAP.md) · [Low-level design](LLD.md) · [Design decisions](DECISIONS.md)
 
-**Design target for v1.** Today the Java prototype represents ordered steps and run snapshots, checks outcomes, and discovers definitions in Spring Boot. Every persistence, execution and recovery feature below is planned.
+**Design target for v1.** Today the Java prototype pins versioned plans, checks typed outcomes, enters waits and discovers definitions in Spring Boot. Every persistence, execution and recovery feature below is planned.
 
 ## 1. Start with the problem
 
