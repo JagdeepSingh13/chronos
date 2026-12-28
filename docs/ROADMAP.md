@@ -1,8 +1,8 @@
 # Chronos · Build roadmap
 
-[HLD](HLD.md) · [LLD](LLD.md) · [Decisions](DECISIONS.md) · [Interactive trace](trace.html)
+[HLD](HLD.md) · [LLD](LLD.md) · [Decisions](DECISIONS.md)
 
-**Current chapter 1 · Design documented. Next chapter 2 · Maven layout.** The previous M0/M1 work is a working prototype. Keep its domain rules, startup discovery and regression checks. The old M2 plan is superseded. Chapters below are a build order for the target design.
+**Chapter 2 complete. Next up is Chapter 3, domain modeling and the public API.** [Build tutorial](CHAPTER-02.md) · [Requirements and acceptance checks](REQUIREMENTS.md)
 
 Use the same learning loop each time. Predict a change in R17, locate the component that owns it, implement the permanent contract, inspect the result and update the diagrams. No separate business application is required.
 
@@ -28,8 +28,8 @@ Use the same learning loop each time. Predict a change in R17, locate the compon
 - **After Chapter 10** · An installable embedded Boot starter.
 - **After Chapter 12** · A documented portfolio release with measured limits.
 
-## Direct the next chapter
+## Direct Chapter 3
 
-Before moving files, inspect the dependency diagram in [LLD](LLD.md). Keep Java package names stable and move each source with its test. Decide whether a proposed class belongs to rules, orchestration, SQL or Boot wiring. A domain class needing a database import is a reason to revisit its boundary.
+Trace one start request through the proposed API in [LLD](LLD.md). Decide what identifies a workflow version, what a step receives, and how a failed run differs from one waiting to retry. Keep existing transition checks as regression coverage.
 
 Deferred until a concrete need appears are arbitrary Java replay, parallel graphs, a remote server, Kafka transport and a standalone dashboard.

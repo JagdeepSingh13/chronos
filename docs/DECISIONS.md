@@ -20,6 +20,10 @@ M0 established immutable step definitions, a per-run cursor and one read-only re
 | One trusted application per namespace | Keeps authorization and database ownership with the host. | Multi-tenant isolation would require new keys and access controls. |
 | One business key per workflow name across versions | Retries cannot silently create a second run after deployment. | Pin the requested version. Use a fresh key for intentionally new work. |
 
+## Chapter 2 · Implemented
+
+The root aggregates five modules and manages their versions. Each child declares its own dependencies. Auto-configuration directly uses core types, so it declares core explicitly. The starter supplies the runtime PostgreSQL driver. See the [build walkthrough](CHAPTER-02.md).
+
 ## Choices to review before implementation
 
 - Chapter 3 · Decide the payload codec, compatible schema policy, and maximum payload size.

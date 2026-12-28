@@ -1,6 +1,6 @@
 # Chronos · Chapter 1 · High-level design
 
-[Roadmap](ROADMAP.md) · [Low-level design](LLD.md) · [Design decisions](DECISIONS.md) · [Walk through a crash](trace.html)
+[Requirements](REQUIREMENTS.md) · [Roadmap](ROADMAP.md) · [Low-level design](LLD.md) · [Design decisions](DECISIONS.md)
 
 **Design target for v1.** Today the Java prototype represents ordered steps and run snapshots, checks outcomes, and discovers definitions in Spring Boot. Every persistence, execution and recovery feature below is planned.
 
@@ -24,6 +24,8 @@ Chronos will let a host describe those calls as **named steps**. At each boundar
 **Key distinction.** B can have two attempts while R17 still contains only one logical B task. We use this distinction to recover from crashes.
 
 ## 2. What the library promises
+
+The [requirements register](REQUIREMENTS.md) maps each capability and quality constraint to a verification chapter.
 
 A developer registers a versioned plan and Java handlers as Spring beans. They start a run with a stable business key and input, get a run ID after the start transaction commits, and can inspect its progress. The engine executes steps in order, exposes outputs to later steps, waits for signals or deadlines, retries eligible failures and runs explicitly defined corrective actions.
 

@@ -7,23 +7,44 @@
     <relativePath/>
   </parent>
   <groupId>dev.chronos</groupId>
-  <artifactId>chronos-core</artifactId>
+  <artifactId>chronos-parent</artifactId>
   <version>0.1.0-SNAPSHOT</version>
+  <packaging>pom</packaging>
 
   <properties>
     <java.version>25</java.version>
   </properties>
 
-  <dependencies>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-autoconfigure</artifactId>
-      <optional>true</optional>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-test</artifactId>
-      <scope>test</scope>
-    </dependency>
-  </dependencies>
+  <modules>
+    <module>chronos-core</module>
+    <module>chronos-engine</module>
+    <module>chronos-storage-jdbc</module>
+    <module>chronos-spring-boot-autoconfigure</module>
+    <module>chronos-spring-boot-starter</module>
+  </modules>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>dev.chronos</groupId>
+        <artifactId>chronos-core</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.chronos</groupId>
+        <artifactId>chronos-engine</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.chronos</groupId>
+        <artifactId>chronos-storage-jdbc</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.chronos</groupId>
+        <artifactId>chronos-spring-boot-autoconfigure</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 </project>

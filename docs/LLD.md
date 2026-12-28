@@ -13,7 +13,7 @@ This is an implementation contract for Chapters 2–12. Names and signatures bel
 | StepOutcome | Typed success and failure | Add output and failure classification. Execution identity belongs on the report envelope. |
 | WorkflowRegistry | Immutable shared lookup | Lookup by name and version. Validate handlers at startup. |
 
-ChronosAutoConfiguration connects these four types to Spring. The current registry and transition checks remain useful during the module move.
+ChronosAutoConfiguration connects these four types to Spring. The five Maven modules are in place. Core owns the domain checks. Auto-configuration owns the Boot discovery resource and context checks.
 
 **Inspect the prototype** · Run `mvn test` from the project root. In WorkflowRun.apply, break at the comparison of expected and reported step names. Run WorkflowTransitionTest in debug mode. An unexpected name throws before any new snapshot is produced. Today a failure stops immediately. Later the coordinator will consult the retry policy before deciding a failure is final.
 
@@ -25,6 +25,7 @@ Arrows mean “depends on”. The engine defines the storage interfaces it needs
 flowchart TD
     Starter[chronos-spring-boot-starter] --> Boot[chronos-spring-boot-autoconfigure]
     Starter --> JDBC[chronos-storage-jdbc]
+    Boot --> Core
     Boot --> Engine[chronos-engine]
     Boot --> JDBC
     JDBC --> Engine
