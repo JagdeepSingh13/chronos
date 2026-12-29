@@ -1,10 +1,26 @@
-# Chapter 2 · Build Chronos with Maven
+# Chapter 2 · Why did we create five Maven modules?
 
-**Goal** · Compile the workflow rules without Spring, then let Spring discover those rules when a host adds the library. Open the repository root in your IDE and follow the files in order.
+We want a developer to add **one dependency** to a Spring application. Inside Chronos, we want to change a retry rule without starting Spring or PostgreSQL. We used Maven modules to make both possible.
+
+A module is a group of code with its own build file and dependencies. All five modules run inside the same application. You deploy one Spring Boot app.
+
+## What did we put where?
+
+Follow a single call to `chronos.tick(id)` through the project we have today.
+
+| Module | Job in that call |
+|---|---|
+| [starter](../chronos-spring-boot-starter/pom.xml) | Brings the required libraries and PostgreSQL driver into the application. Its own JAR can be empty. |
+| [autoconfigure](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/ChronosAutoConfiguration.java) | Gives Spring the instructions to construct the client and store. |
+| [engine](../chronos-engine/src/main/java/dev/chronos/engine/DefaultChronosClient.java) | Asks for work, calls the Java method and sends its result to storage. |
+| [storage-jdbc](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java) | Reads and updates the PostgreSQL rows for this run. |
+| [core](../chronos-core/src/main/java/dev/chronos/core/WorkflowRun.java) | Decides whether the result allows the run to advance. |
+
+In this chapter we created the module boundaries and moved the existing Java rules and Spring configuration into them. Later chapters filled in the engine and storage code.
 
 ## 1 · Start at the root
 
-Open `pom.xml`. A POM is Maven's project description. The group ID identifies the project family, the artifact ID names one build output, and the version identifies a release or development snapshot.
+Open the [root POM](../pom.xml). A POM is Maven's project description. The group ID identifies the project family, the artifact ID names one build output, and the version identifies a release or development snapshot.
 
 ```xml
 <packaging>pom</packaging>
@@ -19,7 +35,7 @@ The root can do both jobs. To see the difference, compare the root's module list
 
 ## 2 · Follow one dependency
 
-Open `chronos-engine/pom.xml`. The engine will need WorkflowRun, which lives in core.
+Open `chronos-engine/pom.xml`. The engine uses WorkflowRun, which lives in core.
 
 ```xml
 <dependency>
@@ -38,17 +54,11 @@ mvn -pl chronos-engine -am test
 
 `-pl` selects the engine. `-am` also builds the projects it needs. Look for parent → core → engine in the build summary. Storage and Spring integration sit downstream, so Maven skips them.
 
-## 3 · Find the code
+## 3 · How does Spring find our library?
 
-| Open this module | What belongs here | Why it is separate |
-|---|---|---|
-| chronos-core | WorkflowRun, WorkflowDefinition, WorkflowRegistry and StepOutcome | Rules are usable without a Spring context. JUnit is test-only. |
-| chronos-engine | DefaultChronosClient and WorkflowStore | Scheduling and execution can depend on the rules without knowing SQL. |
-| chronos-storage-jdbc | Spring JDBC store and Flyway migrations | SQL and row mapping stay in one place. |
-| chronos-spring-boot-autoconfigure | ChronosAutoConfiguration, Boot discovery file and integration checks | Spring can find the registry without scanning the host's packages. |
-| chronos-spring-boot-starter | Dependencies on auto-configuration, storage, Boot JDBC and the runtime PostgreSQL driver | Consumers will add one dependency. |
+The application scans its own packages. Chronos lives in a different package, so we put the fully qualified name of our configuration class in the [Boot imports file](../chronos-spring-boot-autoconfigure/src/main/resources/META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports). Boot reads that file from the dependency and loads our configuration.
 
-Moving files changed their Maven module. Their Java package names stayed the same. Open `WorkflowRun.java` in core and follow its import in the Boot integration test.
+That explains why adding the starter is enough to discover Chronos. The application still supplies its database and workflow beans.
 
 ## 4 · Verify the boundary
 
@@ -64,4 +74,4 @@ The starter intentionally contains dependencies only. The duplicate workflow war
 
 **Checkpoint** · If a new retry rule only needs an attempt count and policy, put the calculation in core. Put the decision to schedule work in engine and the SQL that saves its due time in storage.
 
-[Requirements](REQUIREMENTS.md) · [Dependency diagram](LLD.md) · [Chapter 3 plan](ROADMAP.md)
+[Requirements](REQUIREMENTS.md) · [Dependency diagram](LLD.md) · [Next · Model one run](CHAPTER-03.md)

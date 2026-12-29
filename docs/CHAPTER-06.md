@@ -9,6 +9,22 @@ client.tickNext(); // PostgreSQL chooses one eligible run
 
 Both return an optional snapshot after at most one step. Empty means this call found nothing it could claim. Work may still be locked, delayed or waiting for another deployment.
 
+## What did we change in the engine?
+
+We added a second way to reserve work. Compare the two methods in [DefaultChronosClient](../chronos-engine/src/main/java/dev/chronos/engine/DefaultChronosClient.java).
+
+~~~java
+// tick(id)
+return store.reserve(runId).map(this::execute);
+
+// tickNext()
+return store.reserveNext(supported).map(this::execute);
+~~~
+
+Only the selection changes. Both calls reach the same Chapter 5 method that invokes Java and saves the outcome.
+
+What is `supported`? Imagine two deployments share a database. One understands receipt workflow v1. The other has just added v2 with a new handler. The first deployment must leave v2 tasks alone. We compute the exact workflow names and versions this process can execute, then filter the queue before taking a lock.
+
 ## 1 · Watch two runs
 
 Run `./db trace queue`. Each run needs A then B. [EngineTest.queue](../chronos-spring-boot-starter/src/test/java/dev/chronos/EngineTest.java) starts Run 1 first and holds its row lock on a separate database connection for one tick. Predict which step goes first.
@@ -36,6 +52,8 @@ LIMIT 1 FOR UPDATE OF r SKIP LOCKED
 
 The first line prefers the earliest due task and breaks ties by task ID. The second locks one run row. A competing caller skips a busy run, so the queue can process a later task first.
 
+Why lock the **run**? Both claiming a task and finishing one can change the same run’s revision. Acquiring its lock first gives those operations a common order. Once we hold it, we check that the task is still READY and due before changing it to LEASED.
+
 ## 3 · Why use both a lock and a lease?
 
 | When | What protects the work? |
@@ -44,6 +62,8 @@ The first line prefers the earliest due task and breaks ties by task ID. The sec
 | Running Java | A **lease** stored in PostgreSQL identifies the owner and generation for five minutes. The lock is already gone. |
 | Saving the result | The store locks the run again and checks the revision, task identity, owner, generation, attempt and deadline. A mismatch rolls back the transaction. |
 
+Every new claim also increments a number called the **generation**. Suppose A reports busy and becomes eligible again. Attempt two can have the same owner and operation ID as attempt one. Its generation is different. A late report from the first attempt cannot overwrite the new result.
+
 **Check yourself.** A returns after six minutes. Can it schedule B? No. The lease expired. Even if Java succeeded externally, Chronos cannot accept that result. The task stays leased until recovery is implemented. Repeating an external operation requires a separate safety decision.
 
-[TaskQueueTest](../chronos-storage-jdbc/src/test/java/dev/chronos/jdbc/TaskQueueTest.java) races eight callers for one task and checks stale results. Run `./db verify` to reproduce it. [Chapter 7](ROADMAP.md) will add the worker loop and lease renewal.
+[TaskQueueTest](../chronos-storage-jdbc/src/test/java/dev/chronos/jdbc/TaskQueueTest.java) races eight callers for one task and checks stale results. Run `./db verify` to reproduce it. [Chapter 6.5](CHAPTER-06-5.md) adds annotated steps. [Chapter 7](ROADMAP.md) will add the worker loop and lease renewal.

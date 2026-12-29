@@ -2,7 +2,7 @@
 
 [System overview](HLD.md) · [Roadmap](ROADMAP.md) · [Decisions](DECISIONS.md)
 
-This is an implementation contract for Chapters 2–12. Names and signatures below describe the target. Chapter 3 implements the [domain types and API contracts](CHAPTER-03.md). Payloads currently use immutable string maps. The public API uses UUIDs, while the pure snapshot accepts string IDs. The store passes the UUID string when constructing a snapshot.
+This is an implementation contract for Chapters 2–12. Names and signatures below describe the target. Chapter 3 implements the [domain types and API contracts](CHAPTER-03.md). Storage uses immutable string maps. The [Spring annotation adapter](CHAPTER-06-5.md) stores each typed value as JSON under the json key and deserializes it using the method signature. The public API uses UUIDs, while the pure snapshot accepts string IDs. The store passes the UUID string when constructing a snapshot.
 
 ## 1. Start from the code we have
 
@@ -26,9 +26,9 @@ flowchart TD
 | Module | Proposed packages under dev.chronos | Main responsibilities |
 |---|---|---|
 | core | core, api | WorkflowDefinition, StepSpec, WorkflowRun, StepOutcome, WorkflowRegistry, ChronosClient, Activity, RetryPolicy, pure transition rules |
-| engine | engine, engine.store | DefaultChronosClient, RunCoordinator, TaskWorker, DueWaitProcessor, TransactionRunner and repository interfaces |
+| engine | engine, engine.store | DefaultChronosClient, WorkflowCodec, RunCoordinator, TaskWorker, DueWaitProcessor, TransactionRunner and repository interfaces |
 | storage-jdbc | jdbc | SQL, row mapping, migrations and transaction implementation using one host DataSource |
-| spring-boot-autoconfigure | boot | ChronosAutoConfiguration, typed settings, conditional default beans and SmartLifecycle worker control |
+| spring-boot-autoconfigure | boot | ChronosAutoConfiguration, AnnotatedWorkflows, MethodActivity, typed settings, conditional default beans and SmartLifecycle worker control |
 | spring-boot-starter | dependency descriptor only | Pull in Boot integration, JDBC support and the PostgreSQL driver. Host supplies its database configuration. |
 
 The parent aggregates builds. No executable server or sample application. Lower layers never import Boot classes. Keep existing Java package names during the move where practical.
@@ -40,6 +40,9 @@ Current operations. Signal and cancellation APIs are deferred to Chapter 9. Host
 ```java
 interface ChronosClient {
     UUID start(StartRequest request);
+    UUID start(Class<?> workflow, String businessKey, Object input);
+    UUID start(Class<?> workflow, Object input);
+    <T> Optional<T> output(UUID runId, String stepId, Class<T> type);
     Optional<RunView> tick(UUID runId);
     Optional<RunView> tickNext();
     Optional<RunView> inspect(UUID runId);

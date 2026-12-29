@@ -1,21 +1,40 @@
-# Chapter 3 · From a plan to a run
+# Chapter 3 · How does Chronos know what comes next?
 
-Open chronos-core/src/main/java/dev/chronos. The core package defines the rules. The api package defines how a host calls Chronos and how Chronos calls host code.
+Two orders follow the same steps. O-42 already has a quote. O-43 just arrived. If we stored the current step on a shared Spring bean, advancing O-42 could also move O-43 forward.
 
-## 1 · Pin the definition
+We separated the **instructions** from the **progress of each run**.
 
-Read WorkflowKey and WorkflowRegistry. Imagine D v1 is A → B. D v2 is A → X → B. At index 1, v1 expects B and v2 expects X. A name alone would be ambiguous. The registry indexes each plan by its name and version together.
+## 1 · Write the instructions once
 
-## 2 · Describe a step
+~~~java
+var plan = new WorkflowDefinition("receipts", List.of("quote", "issue"));
+var first = new WorkflowRun("O-42", plan, 0);
+var second = new WorkflowRun("O-43", plan, 0);
 
-Read StepSpec. A Call identifies a step and the handler that performs it. Two different steps can reuse one handler. A Wait describes a signal and a deadline. It needs no worker while suspended. WorkflowRegistry.validate checks the handler names indexed by the client on each start.
+var updated = first.apply(new StepOutcome.Success("quote"));
+~~~
 
-## 3 · Read the public API in both directions
+This is the Java model in isolation. The short constructor creates a version 1 definition. We use readable IDs here. The database assigns UUIDs to real runs.
 
-- Host → ChronosClient. A StartRequest selects a version, supplies input and includes a stable business key for duplicate submissions. DefaultChronosClient implements start, tick, tickNext, inspect and history.
-- Chronos → Activity. The host provides name() and execute(context). ActivityContext carries the run, step, earlier outputs, stable operation ID and current attempt. Return a StepOutcome using the step ID, even when the handler has a different name.
+| Object | Next index | Next step |
+|---|---|---|
+| `first` | 0 | quote |
+| `updated` | 1 | issue |
+| `second` | 0 | quote |
 
-One run can have many tasks. One task can have several attempts. The task keeps its operation ID across retries. A run revision counts accepted changes, including retries. It is independent of the workflow version.
+[WorkflowRun.apply](../chronos-core/src/main/java/dev/chronos/core/WorkflowRun.java) returns a new snapshot. That lets us calculate the next state before deciding whether it is safe to save. Reporting success for issue while quote is due raises an error.
+
+## 2 · Why do we need a version?
+
+Suppose tomorrow we insert an approval step between quote and issue. Index 1 now means approval. Existing orders must continue to use their original plan. [WorkflowRegistry](../chronos-core/src/main/java/dev/chronos/core/WorkflowRegistry.java) looks up the exact name and version stored on the run.
+
+Each [StepSpec](../chronos-core/src/main/java/dev/chronos/core/StepSpec.java) describes either a Java call or a wait. A call names the handler and its retry policy. A wait records what signal to expect and how long to wait. Today we can enter a wait. Resuming it comes later.
+
+## 3 · Who reports success or failure?
+
+We defined two directions for the API. The application calls [ChronosClient](../chronos-core/src/main/java/dev/chronos/api/ChronosClient.java) to start a run and inspect progress. Chronos calls an [Activity](../chronos-core/src/main/java/dev/chronos/api/Activity.java) to perform work. Chapter 6.5 shows how a Spring method becomes an activity.
+
+The activity receives the original input, earlier results, attempt number and operation ID. It reports a [StepOutcome](../chronos-core/src/main/java/dev/chronos/core/StepOutcome.java). A successful step advances the index. A retry changes the revision while keeping the same index and operation ID. That is how Chronos records another attempt without claiming another step succeeded.
 
 ## 4 · Watch a retry
 
@@ -51,3 +70,5 @@ for (var r : List.of(run, retry, waiting)) {
 Try replacing the second success with `retry.apply(busy, 2)`. The second failure exhausts the two-attempt budget. An uncertain external result goes to REVIEW immediately.
 
 This exercise supplies outcomes by hand. Each apply increments the revision once. The [full engine](CODE-MAP.md) also records a claim before each result. A caller must trigger retries with tick. No database or background process runs here.
+
+[Next · Save progress in PostgreSQL](CHAPTER-04.md)

@@ -48,3 +48,11 @@ Register the client and store through conditional @Bean methods. Spring assemble
 ## Chapter 6 · Task selection
 
 Use the existing ready-task index and lock one run with SKIP LOCKED. A busy run can be overtaken. Both caller-driven tick methods use the same reservation and completion checks. Queue selection accepts only exact plan versions with all handlers available in this application. Leave expired leases alone until recovery policy is defined.
+
+## Chapter 6.5 · Spring annotations
+
+- Compile annotations into existing definitions and activities at startup. Manual definitions can coexist with annotated ones. Invoke the managed bean to retain Spring advice.
+- Keep Jackson and Spring out of core. The adapter uses a dedicated JSON mapper and verifies that the declared type can read the value before saving it. Existing string maps and the schema stay unchanged.
+- The class-based start accepts an explicit business key for deduplication. The two-argument convenience form uses a fresh UUID. The output API reads a saved successful step and returns empty for absent or void results.
+- Only an explicit RetryableStepException reports a transient failure. Unknown runtime failures still go to REVIEW. The adapter stores a generic reason to keep exception details out of history.
+- Integration change for custom implementations · ChronosClient gains typed start and output methods, WorkflowStore gains output lookup and DefaultChronosClient receives a WorkflowCodec. The starter supplies these dependencies automatically.

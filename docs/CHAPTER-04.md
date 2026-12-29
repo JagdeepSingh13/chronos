@@ -1,6 +1,18 @@
 # Chapter 4 · Save the next step
 
-**Goal** · If the JVM dies after A succeeds, the next process should find B ready. Chapter 3 gave us an immutable snapshot. This chapter makes the snapshot durable.
+Chapter 3 could tell us that the quote succeeded and the receipt was next. The answer lived in a Java object. Stop the JVM and that object disappears.
+
+We added PostgreSQL and implemented [WorkflowStore](../chronos-engine/src/main/java/dev/chronos/engine/store/WorkflowStore.java) with [JdbcWorkflowStore](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java). The engine can now load the same run in a new process. The storage tests call the two steps **A** and **B**. Think of A as quote and B as issue.
+
+## What changes in the database?
+
+| After | Run position | Task A | Task B | Last event |
+|---|---|---|---|---|
+| Start | 0 | READY | None | WORKFLOW_STARTED |
+| Reserve A | 0 | LEASED | None | TASK_CLAIMED |
+| Save A successfully | 1 | SUCCEEDED | READY | STEP_SUCCEEDED |
+
+The third row is the key design decision. If we recorded A as successful but failed to create B, the workflow would be stuck. We make those writes part of one transaction.
 
 ## 1 · Start PostgreSQL
 
@@ -10,7 +22,7 @@ Run `./db verify` to apply the schema and run the integration checks against thi
 
 ## 2 · Open the migration
 
-Inside chronos-storage-jdbc, open `src/main/resources/chronos/migration/V1__workflow_storage.sql`. Flyway applies each numbered SQL file once and records it in chronos.flyway_schema_history. Make future schema changes in V2. The host will call ChronosSchema.migrate(dataSource) before starting workers.
+Open the [first SQL migration](../chronos-storage-jdbc/src/main/resources/chronos/migration/V1__workflow_storage.sql). Flyway applies each numbered SQL file once and records it in chronos.flyway_schema_history. Make future schema changes in V2. The host calls `ChronosSchema.migrate(dataSource)` before the first client operation.
 
 | Table | Question it answers |
 |---|---|
@@ -24,11 +36,11 @@ A primary key identifies one row. A foreign key ties a task to an existing run. 
 
 ## 3 · Follow one start request
 
-Open WorkflowStore in chronos-engine. It describes start, find, history, reserve and finish. The engine can use this contract without knowing SQL.
+Imagine the caller times out after submitting O-42. Should submitting it again create a second order? We use the workflow name and business key to recognize that request.
 
 Open JdbcWorkflowStore in chronos-storage-jdbc. JdbcTemplate binds values into SQL and reads rows. TransactionTemplate commits a group of statements together or rolls them back on error. Each write uses its own transaction.
 
-In start(), the database inserts the snapshot, event 0 and the first task or wait. A duplicate key returns the existing ID only if the pinned version and JSON input match. PostgreSQL compares JSONB directly, so map key order does not matter. Inputs and outputs are limited to 64 KiB of serialized UTF-8 JSON each.
+In start(), the database inserts the snapshot, event 0 and the first task or wait. A duplicate key returns the existing ID only if the pinned version and JSON input match. PostgreSQL compares the stored JSONB. The annotation adapter later stores typed values as JSON strings inside that map, so those strings must match too. Inputs and outputs are limited to 64 KiB of serialized UTF-8 JSON each.
 
 ## 4 · Follow one completion
 
@@ -39,7 +51,7 @@ Read reserve(), then finish() and commit(). The reservation commits separately b
 3. Save A’s output, update the snapshot and append an event.
 4. Insert B, enter a wait, or finish. Commit once.
 
-The caller provides a successful result. This path accepts only due READY tasks. It does not invoke handlers, claim leases, or protect external calls from duplication.
+The storage test supplies the outcome by hand. Reservation already claimed a lease in a separate transaction. This matters if the final write fails. PostgreSQL can roll back the completion while retaining the evidence that someone started A.
 
 ## 5 · Inspect the evidence
 
@@ -51,6 +63,6 @@ WHERE r.business_key='chapter-4-reserved' ORDER BY t.step_index"
 
 Expect index 1, revision 2 (one reservation and one completion), A SUCCEEDED and B READY. Run `./db stop`, then `./db up`, and repeat the read before running any tests. The rows should still be there.
 
-For the failure path, open PostgresStoreTest.rollsBackWhenCreatingBFails. A deliberate uniqueness conflict makes the final insert fail. A remains LEASED at revision 1. The committed start and claim survive. No success event survives. This is atomicity. Surviving the restart is durability.
+For the failure path, open [PostgresStoreTest](../chronos-storage-jdbc/src/test/java/dev/chronos/jdbc/PostgresStoreTest.java) and find `rollsBackWhenCreatingBFails`. A deliberate uniqueness conflict makes the final insert fail. A remains LEASED at revision 1. The committed start and claim survive. No success event survives. This is atomicity. Surviving the restart is durability.
 
-[Roadmap](ROADMAP.md) · [Schema and locking design](LLD.md)
+[Next · Call a real Java method](CHAPTER-05.md) · [Schema and locking design](LLD.md)

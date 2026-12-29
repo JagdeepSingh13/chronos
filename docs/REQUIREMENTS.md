@@ -20,6 +20,7 @@
 | F12 | Embed through Spring Boot | A host adds the starter, registers handlers and supplies PostgreSQL. Startup and shutdown control workers. | 10 |
 | F13 | Share work across replicas | A second JVM recovers eligible work after the first stops. | 11 |
 | F14 | Diagnose failures | An operator can identify a stalled run and the last accepted transition using the API and metrics. | 12 |
+| F15 | Author workflows using Spring annotations | Validate annotated methods at startup and restore a typed output after restarting the Spring context. | 6.5 |
 
 ## Non-functional requirements
 
@@ -35,6 +36,6 @@
 | N08 | Observability | Report queue age, retries, expired claims and completion latency. Keep run IDs out of metric labels. | 12 |
 | N09 | Performance and scaling | Publish throughput, p50/p95/p99 latency and recovery time for one and two replicas under the same workload, with hardware and pool limits recorded. | 11–12 |
 
-**Current evidence** · The prototype checks registration and transition rules. Chapter 2 verifies N06. Chapter 4 covers concurrent starts, committed progress after restart and rollback on a failed next-task insert (F02, N01, N02) at the storage boundary. Chapter 5 verifies two-step output handoff, guarded completion and caller-driven retries. Chapter 6 verifies queue selection and stale completion rejection (F05, N03) with competing PostgreSQL connections. Automatic recovery, signals and cancellation remain design targets. Set performance thresholds after measuring a baseline. External effects require cooperation from the receiver.
+**Current evidence** · The prototype checks registration and transition rules. Chapter 2 verifies N06. Chapter 4 covers concurrent starts, committed progress after restart and rollback on a failed next-task insert (F02, N01, N02) at the storage boundary. Chapter 5 verifies two-step output handoff, guarded completion and caller-driven retries. Chapter 6 verifies queue selection and stale completion rejection (F05, N03) with competing PostgreSQL connections. Chapter 6.5 checks annotated workflow discovery, proxy invocation, typed output handoff and retries across Spring contexts (F15). Automatic recovery, signals and cancellation remain design targets. Set performance thresholds after measuring a baseline. External effects require cooperation from the receiver.
 
 [System design](HLD.md) · [Roadmap](ROADMAP.md)

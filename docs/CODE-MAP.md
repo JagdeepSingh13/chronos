@@ -1,5 +1,7 @@
 # Follow one run through Chronos
 
+**Using Chronos in Spring?** Start with [Chapter 6.5](CHAPTER-06-5.md) and run `./db trace annotations`. The rest of this page follows the lower-level engine.
+
 Open [EngineTest](../chronos-spring-boot-starter/src/test/java/dev/chronos/EngineTest.java) and search for happyPath. This is the small Spring host that exercises the installed starter. The methods read and write are the application's operations. Chronos only knows their names.
 
 ```text
@@ -51,10 +53,11 @@ Use this table as a lookup when you have a question. The five Maven modules shar
 
 | Question | Open these files |
 |---|---|
-| What can my application ask Chronos to do? | [ChronosClient](../chronos-core/src/main/java/dev/chronos/api/ChronosClient.java) declares five operations. [StartRequest](../chronos-core/src/main/java/dev/chronos/api/StartRequest.java) carries the plan, business key and input. |
+| What can my application ask Chronos to do? | [ChronosClient](../chronos-core/src/main/java/dev/chronos/api/ChronosClient.java) provides typed starts and output lookup as well as the manual API. [StartRequest](../chronos-core/src/main/java/dev/chronos/api/StartRequest.java) carries the plan, business key and input. |
 | Which version of the plan runs? | [WorkflowKey](../chronos-core/src/main/java/dev/chronos/core/WorkflowKey.java) identifies it. [WorkflowDefinition](../chronos-core/src/main/java/dev/chronos/core/WorkflowDefinition.java) holds its steps. [WorkflowRegistry](../chronos-core/src/main/java/dev/chronos/core/WorkflowRegistry.java) looks it up and checks handler names. |
 | What can a step do? | [StepSpec](../chronos-core/src/main/java/dev/chronos/core/StepSpec.java) describes a call or wait. [RetryPolicy](../chronos-core/src/main/java/dev/chronos/core/RetryPolicy.java) sets the attempt limit and delay. |
-| Where does my own Java code go? | Implement [Activity](../chronos-core/src/main/java/dev/chronos/api/Activity.java). Read [ActivityContext](../chronos-core/src/main/java/dev/chronos/api/ActivityContext.java). Return [StepOutcome](../chronos-core/src/main/java/dev/chronos/core/StepOutcome.java). |
+| How does Spring find a workflow? | [AnnotatedWorkflows](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/AnnotatedWorkflows.java) registers the plan and implements [WorkflowCodec](../chronos-engine/src/main/java/dev/chronos/engine/WorkflowCodec.java). [MethodActivity](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/MethodActivity.java) invokes the bean. |
+| Where does my own Java code go? | Add annotated methods as in [OrderWorkflow](../chronos-spring-boot-starter/src/test/java/dev/chronos/orders/OrderWorkflow.java) or implement [Activity](../chronos-core/src/main/java/dev/chronos/api/Activity.java). Read [ActivityContext](../chronos-core/src/main/java/dev/chronos/api/ActivityContext.java). Return [StepOutcome](../chronos-core/src/main/java/dev/chronos/core/StepOutcome.java). |
 | Who decides whether to advance? | [WorkflowRun](../chronos-core/src/main/java/dev/chronos/core/WorkflowRun.java) returns a new snapshot with a [WorkflowStatus](../chronos-core/src/main/java/dev/chronos/core/WorkflowStatus.java). |
 | Who calls the handler? | [DefaultChronosClient](../chronos-engine/src/main/java/dev/chronos/engine/DefaultChronosClient.java) coordinates the step through [WorkflowStore](../chronos-engine/src/main/java/dev/chronos/engine/store/WorkflowStore.java), the engine's storage contract. |
 | Who writes SQL? | [JdbcWorkflowStore](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java) implements those operations. [ChronosSchema](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/ChronosSchema.java) applies the [migration](../chronos-storage-jdbc/src/main/resources/chronos/migration/V1__workflow_storage.sql). |
@@ -67,6 +70,7 @@ Use this table as a lookup when you have a question. The five Maven modules shar
 - [ChronosAutoConfigurationTest](../chronos-spring-boot-autoconfigure/src/test/java/dev/chronos/boot/ChronosAutoConfigurationTest.java) checks Spring discovery and overrides.
 - [PostgresStoreTest](../chronos-storage-jdbc/src/test/java/dev/chronos/jdbc/PostgresStoreTest.java) checks duplicate starts, stale reports, rollback, waits, large output and persistence.
 - [TaskQueueTest](../chronos-storage-jdbc/src/test/java/dev/chronos/jdbc/TaskQueueTest.java) checks competing owners, versions, delayed retries, stale completions and transaction boundaries.
+- [WorkflowDiscoveryTest](../chronos-spring-boot-autoconfigure/src/test/java/dev/chronos/boot/WorkflowDiscoveryTest.java) checks startup errors. [AnnotatedWorkflowTest](../chronos-spring-boot-starter/src/test/java/dev/chronos/AnnotatedWorkflowTest.java) verifies the starter with a real database and a fresh context.
 - [EngineTest](../chronos-spring-boot-starter/src/test/java/dev/chronos/EngineTest.java) runs the whole path. Its trace method prints committed events. Set breakpoints in the three methods from the README, then debug this test with PostgreSQL enabled. The terminal trace needs no IDE configuration.
 
 **Three IDs to keep separate.** The business key prevents duplicate submissions. The run ID identifies one execution. The operation ID identifies one task across its attempts. A new claim increments the generation to prevent an old owner from committing.

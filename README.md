@@ -1,36 +1,107 @@
 # Chronos
 
-Chronos runs one Java operation at a time and saves progress in PostgreSQL. The application tells it when to advance.
+Chronos is an **embedded workflow engine for Spring Boot**. You split a business process into Java methods. Chronos records each completed step in PostgreSQL, saves its result, and tracks what should run next. It runs inside your application and needs no separate workflow server.
 
-## Watch one run
+Imagine an order service that calculates a price and then issues a receipt. The application restarts after saving the price. By the time it comes back, the price has changed. **Which price goes on the receipt?** With Chronos, the receipt method receives the original saved quote.
 
-With Java 25, Maven and Docker Desktop, run these from the repository root.
+Use Chronos when a process spans several operations and you need to know which ones finished, which can be retried, and what happened to a particular request. For a few database writes that already fit in one transaction, a regular Spring service is simpler.
+
+## Try it locally
+
+You need Java 25, Maven and a running Docker installation with Compose. From the repository root, run
 
 ```sh
-./db trace
-./db trace retry
+./db trace annotations
 ```
 
-Each command starts a real Spring Boot test context and creates a fresh local run. A turns the input into uppercase. B reads A’s stored result. The retry version makes A fail once. Compare **index** (successful steps) with **revision** (committed changes).
+This starts local PostgreSQL and runs a Spring Boot integration test. It uses a test pricing service and makes no purchase.
 
-## Watch two runs share the queue
+```text
+1   quote saved   Quote[cents=750]
+    New Spring context, same PostgreSQL database
+2   issue busy    RETRY_SCHEDULED
+3   issue saved   Receipt[orderId=O-42, totalCents=750]   COMPLETED
+```
 
-Run `./db trace queue` to see Run 2 advance while Run 1 is locked. [Chapter 6](docs/CHAPTER-06.md) explains how `tickNext()` chooses work without a run ID.
+The test closes the first Spring context. The second reads the saved quote and retries only the receipt step. See the [workflow](chronos-spring-boot-starter/src/test/java/dev/chronos/orders/OrderWorkflow.java) and the [code driving it](chronos-spring-boot-starter/src/test/java/dev/chronos/AnnotatedWorkflowTest.java).
 
-## Read just three methods first
+## Use Chronos in a Spring Boot application
 
-1. [DefaultChronosClient.execute](chronos-engine/src/main/java/dev/chronos/engine/DefaultChronosClient.java) takes a reserved task, calls Java, then saves the result.
-2. [WorkflowRun.apply](chronos-core/src/main/java/dev/chronos/core/WorkflowRun.java) decides whether the position moves.
-3. [JdbcWorkflowStore.commit](chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java) saves that decision and creates the next task in one transaction.
+### 1. Add the starter
 
-[Follow the run through every file](docs/CODE-MAP.md) · [Spring setup](docs/CHAPTER-05.md) · [PostgreSQL setup](docs/CHAPTER-04.md)
+This project is a development snapshot built with Spring Boot 4.1.1. Run `mvn install` in this repository to install the modules in your local Maven repository. Add this dependency to your application's `pom.xml`.
 
-## What's working
+```xml
+<dependency>
+    <groupId>dev.chronos</groupId>
+    <artifactId>chronos-spring-boot-starter</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+</dependency>
+```
 
-The client supports start, tick, tickNext, inspect and history. A tick runs at most one eligible handler on the caller's thread. A retry needs another tick. A wait can be saved but cannot yet resume. An abandoned five-minute lease has no automatic recovery. No standalone server is required.
+Configure the application's PostgreSQL `DataSource`. Before the first client call, run `dev.chronos.jdbc.ChronosSchema.migrate(dataSource)` during startup. This applies the Flyway migrations in the `chronos` schema. The starter registers a `ChronosClient` bean automatically.
 
-Use `mvn test` for offline checks, `./db verify` for the full PostgreSQL suite and `./db stop` to stop the local database. The trace command uses the test host only. It never calls a business service.
+### 2. Define the steps
 
-## Reference for later
+Put this class in a package your application scans. This simplified version uses a fixed price and succeeds on the first attempt. In an application you can inject your existing pricing service through the constructor.
 
-[Build](docs/CHAPTER-02.md) · [Domain](docs/CHAPTER-03.md) · [Target architecture](docs/HLD.md) · [Detailed design](docs/LLD.md) · [Requirements](docs/REQUIREMENTS.md) · [Decisions](docs/DECISIONS.md) · [Roadmap](docs/ROADMAP.md)
+```java
+import dev.chronos.boot.FromStep;
+import dev.chronos.boot.Step;
+import dev.chronos.boot.Workflow;
+
+@Workflow(name = "receipts", version = 1)
+public class ReceiptWorkflow {
+    public record Order(String id, int quantity) {}
+    public record Quote(int cents) {}
+    public record Receipt(String orderId, int totalCents) {}
+
+    @Step(order = 1)
+    public Quote quote(Order order) {
+        return new Quote(order.quantity() * 250);
+    }
+
+    @Step(order = 2)
+    public Receipt issue(Order order, @FromStep("quote") Quote price) {
+        return new Receipt(order.id(), price.cents());
+    }
+}
+```
+
+`@Workflow` makes the class a Spring bean. Each method receives the original order. `@FromStep` tells Chronos to load an earlier result from PostgreSQL. Keep data for each order in the input and results because the bean is shared.
+
+### 3. Start a run and read the result
+
+Inject `dev.chronos.api.ChronosClient` as `chronos`. Call the following from a method outside a host transaction.
+
+```java
+var order = new ReceiptWorkflow.Order("O-42", 3);
+var id = chronos.start(ReceiptWorkflow.class, order.id(), order);
+
+chronos.tick(id);  // Save the quote
+chronos.tick(id);  // Issue the receipt
+
+var receipt = chronos.output(id, "issue", ReceiptWorkflow.Receipt.class);
+```
+
+The order ID is the business key. Resubmitting the same workflow name, version, key and input returns the same run ID. Conflicting submissions fail. The shorter `start(ReceiptWorkflow.class, order)` creates a fresh run every time.
+
+**Execution is caller-driven today.** `start` schedules the first step. Each `tick(id)` runs at most one due step on the calling thread. The two calls above illustrate the happy path. Use `inspect(id)` to check status, `history(id, -1, 20)` for the first 20 events, or `tickNext()` to take work from any eligible run.
+
+## What happens when something fails?
+
+- A step can throw `RetryableStepException` when another attempt is safe. `@Retry(maxAttempts = 3, delay = "5s")` allows up to three attempts in total. A later tick must pick up the retry.
+- An unexpected runtime exception puts the run in `REVIEW`. An external operation may already have succeeded. Use a stable operation ID with receivers that support deduplication.
+- Committed progress survives restarts. A crash during a step can leave its task leased. Automatic workers, lease recovery and resuming waits are still [planned](docs/ROADMAP.md).
+
+## Explore the project
+
+| Command | What you can check |
+|---|---|
+| `./db trace retry` | A failed attempt leaves the workflow on the same step. |
+| `./db trace queue` | A second run proceeds while the first is locked. |
+| `mvn test` | Java rules and Spring setup without PostgreSQL integration tests. |
+| `./db verify` | Full build with PostgreSQL integration tests. |
+| `./db stop` | Stop the development database and keep its data. |
+
+[Build Chronos chapter by chapter](docs/CHAPTER-01.md) · [Spring API walkthrough](docs/CHAPTER-06-5.md) · [Code map](docs/CODE-MAP.md) · [Architecture](docs/HLD.md) · [Detailed design](docs/LLD.md) · [Requirements](docs/REQUIREMENTS.md) · [Roadmap](docs/ROADMAP.md)
