@@ -39,7 +39,7 @@ This project is a development snapshot built with Spring Boot 4.1.1. Run `mvn in
 </dependency>
 ```
 
-Configure the application's PostgreSQL `DataSource`. Before the first client call, run `dev.chronos.jdbc.ChronosSchema.migrate(dataSource)` during startup. This applies the Flyway migrations in the `chronos` schema. The starter registers a `ChronosClient` bean automatically.
+Configure the application's PostgreSQL `DataSource`. In manual mode, before the first client call, run `dev.chronos.jdbc.ChronosSchema.migrate(dataSource)` during startup. This applies the Flyway migrations in the `chronos` schema. The starter registers a `ChronosClient` bean automatically.
 
 ### 2. Define the steps
 
@@ -70,7 +70,20 @@ public class ReceiptWorkflow {
 
 `@Workflow` makes the class a Spring bean. Each method receives the original order. `@FromStep` tells Chronos to load an earlier result from PostgreSQL. Keep data for each order in the input and results because the bean is shared.
 
-### 3. Start a run and read the result
+### 3. Enable background execution
+
+Add this to your Spring Boot application's `application.yml` to let Chronos pick up ready tasks automatically.
+
+~~~yaml
+chronos:
+  worker:
+    enabled: true
+    concurrency: 2
+~~~
+
+The default JDBC store applies migrations before polling. If you already apply them separately, set `chronos.worker.migrate=false` and migrate before starting Spring. The [worker chapter](docs/CHAPTER-07.md) covers connection capacity, lease renewal and graceful shutdown.
+
+### 4. Start a run and read the result
 
 Inject `dev.chronos.api.ChronosClient` as `chronos`. Call the following from a method outside a host transaction.
 
@@ -78,26 +91,27 @@ Inject `dev.chronos.api.ChronosClient` as `chronos`. Call the following from a m
 var order = new ReceiptWorkflow.Order("O-42", 3);
 var id = chronos.start(ReceiptWorkflow.class, order.id(), order);
 
-chronos.tick(id);  // Save the quote
-chronos.tick(id);  // Issue the receipt
-
+// In a later request, look up the result. It is empty until issue succeeds.
 var receipt = chronos.output(id, "issue", ReceiptWorkflow.Receipt.class);
 ```
 
 The order ID is the business key. Resubmitting the same workflow name, version, key and input returns the same run ID. Conflicting submissions fail. The shorter `start(ReceiptWorkflow.class, order)` creates a fresh run every time.
 
-**Execution is caller-driven today.** `start` schedules the first step. Each `tick(id)` runs at most one due step on the calling thread. The two calls above illustrate the happy path. Use `inspect(id)` to check status, `history(id, -1, 20)` for the first 20 events, or `tickNext()` to take work from any eligible run.
+With the worker enabled, `start` saves the run and the worker executes the steps. Use `inspect(id)` to check status or `history(id, -1, 20)` for the first 20 events.
+
+**Manual mode is the default.** Leave the worker disabled to drive each step with `tick(id)` or take one eligible task with `tickNext()`. Manual calls use the calling thread and do not count toward worker concurrency.
 
 ## What happens when something fails?
 
-- A step can throw `RetryableStepException` when another attempt is safe. `@Retry(maxAttempts = 3, delay = "5s")` allows up to three attempts in total. A later tick must pick up the retry.
+- A step can throw `RetryableStepException` when another attempt is safe. `@Retry(maxAttempts = 3, delay = "5s")` allows up to three attempts in total. The worker picks up the retry when due. In manual mode a later tick does that job.
 - An unexpected runtime exception puts the run in `REVIEW`. An external operation may already have succeeded. Use a stable operation ID with receivers that support deduplication.
-- Committed progress survives restarts. A crash during a step can leave its task leased. Automatic workers, lease recovery and resuming waits are still [planned](docs/ROADMAP.md).
+- Committed progress survives restarts. A crash during a step can leave its task leased. Automatic recovery of expired leases and resuming waits are still [planned](docs/ROADMAP.md).
 
 ## Explore the project
 
 | Command | What you can check |
 |---|---|
+| `./db trace worker` | Two slots, a queued third run, lease renewal, shutdown and restart. |
 | `./db trace retry` | A failed attempt leaves the workflow on the same step. |
 | `./db trace queue` | A second run proceeds while the first is locked. |
 | `mvn test` | Java rules and Spring setup without PostgreSQL integration tests. |

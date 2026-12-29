@@ -8,6 +8,7 @@ import dev.chronos.engine.store.WorkflowStore;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.*;
 import javax.sql.DataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,6 +23,7 @@ import tools.jackson.databind.json.JsonMapper;
 public final class JdbcWorkflowStore implements WorkflowStore {
 
     private final String owner = UUID.randomUUID().toString();
+    private final long leaseMillis;
     private final JdbcTemplate jdbc;
     private final NamedParameterJdbcTemplate queue;
     private final TransactionTemplate transaction;
@@ -29,6 +31,12 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     private final JsonMapper json = JsonMapper.builder().build();
 
     public JdbcWorkflowStore(DataSource source, WorkflowRegistry registry) {
+        this(source, registry, Duration.ofMinutes(5));
+    }
+
+    public JdbcWorkflowStore(DataSource source, WorkflowRegistry registry, Duration leaseDuration) {
+        leaseMillis = leaseDuration.toMillis();
+        if (leaseMillis < 1) throw new IllegalArgumentException("Lease must last at least 1 ms");
         this.registry = registry;
         jdbc = new JdbcTemplate(source);
         queue = new NamedParameterJdbcTemplate(jdbc);
@@ -41,7 +49,10 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     public UUID start(StartRequest request) {
         var key = request.workflow();
         var input = encode(request.input());
-        if (tooLarge(input)) throw new IllegalArgumentException("Payload exceeds 64 KiB");
+
+        if (tooLarge(input)) 
+            throw new IllegalArgumentException("Payload exceeds 64 KiB");
+
         return transaction.execute(tx -> {
             var id = UUID.randomUUID();
             var initial = new WorkflowRun(id.toString(), definition(key), 0);
@@ -49,6 +60,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
                     INSERT INTO chronos.workflow_run(id,name,definition_version,business_key,input,status)
                     VALUES (?,?,?,?,?::jsonb,?) ON CONFLICT (name,business_key) DO NOTHING
                     """, id, key.name(), key.version(), request.businessKey(), input, initial.status().name());
+
             if (inserted == 0) {
                 // A fresh READ COMMITTED statement sees the winning concurrent insert.
                 return jdbc.queryForObject("""
@@ -59,6 +71,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
                     return rs.getObject("id", UUID.class);
                 }, key.version(), input, key.name(), request.businessKey());
             }
+
             event(id, 0, "WORKFLOW_STARTED", null);
             schedule(id, initial);
             return id;
@@ -149,12 +162,25 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         return jdbc.query("""
                 UPDATE chronos.workflow_task
                 SET state='LEASED', owner=?, generation=generation+1, attempt=attempt+1,
-                    lease_until=clock_timestamp()+interval '5 minutes'
+                    lease_until=clock_timestamp()+? * interval '1 millisecond'
                 WHERE run_id=? AND step_index=? AND step_id=? AND direction='FORWARD'
                   AND state='READY' AND available_at <= clock_timestamp()
                 RETURNING id, attempt, generation
                 """, (rs, n) -> new Claim(rs.getObject("id", UUID.class), rs.getInt("attempt"),
-                rs.getLong("generation")), owner, id, index, step).stream().findFirst();
+                rs.getLong("generation")), owner, leaseMillis, id, index, step).stream().findFirst();
+    }
+
+    @Override
+    public boolean renew(Invocation invocation) {
+        var ctx = invocation.context();
+        // One short update. Heartbeats never change the run revision or create history.
+        return transaction.execute(tx -> jdbc.update("""
+                UPDATE chronos.workflow_task
+                SET lease_until = clock_timestamp() + ? * interval '1 millisecond'
+                WHERE id=? AND run_id=? AND step_id=? AND direction='FORWARD' AND state='LEASED'
+                  AND owner=? AND generation=? AND attempt=? AND lease_until > clock_timestamp()
+                """, leaseMillis, ctx.operationId(), ctx.runId(), ctx.stepId(), owner,
+                invocation.generation(), ctx.attempt()) == 1);
     }
 
     private Map<String, String> input(UUID id) {
@@ -164,10 +190,12 @@ public final class JdbcWorkflowStore implements WorkflowStore {
 
     private Map<String, Map<String, String>> previousOutputs(UUID id, int index) {
         var outputs = new HashMap<String, Map<String, String>>();
+
         jdbc.query("""
                 SELECT step_id,output FROM chronos.workflow_task
                 WHERE run_id=? AND direction='FORWARD' AND state='SUCCEEDED' AND step_index < ?
                 """, rs -> { outputs.put(rs.getString(1), decode(rs.getString(2))); }, id, index);
+                
         return outputs;
     }
 

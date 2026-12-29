@@ -2,6 +2,7 @@ package dev.chronos;
 
 import dev.chronos.api.ChronosClient;
 import dev.chronos.boot.EnableChronos;
+import dev.chronos.boot.ChronosWorker;
 import dev.chronos.core.WorkflowStatus;
 import dev.chronos.jdbc.ChronosSchema;
 import dev.chronos.orders.OrderWorkflow;
@@ -48,6 +49,7 @@ class AnnotatedWorkflowTest {
     @Test
     void freshStartsHaveDifferentIdsAndAnUnexpectedFailureStopsForReview() {
         host.withUserConfiguration(ExplicitImport.class).run(app -> {
+            assertThat(app).doesNotHaveBean(ChronosWorker.class);
             ChronosSchema.migrate(app.getBean(DataSource.class));
             assertThat(app).hasSingleBean(ChronosClient.class);
             var chronos = app.getBean(ChronosClient.class);
@@ -61,6 +63,17 @@ class AnnotatedWorkflowTest {
                 assertThat(run.failureReason()).contains("Handler threw an exception");
                 assertThat(chronos.tick(id)).isEmpty();
             }
+        });
+    }
+
+    @Test
+    void workerDrivesAnnotatedStepsAndRetryWithoutTicks() {
+        host.withPropertyValues("chronos.worker.enabled=true", "chronos.worker.poll-interval=40ms").run(app -> {
+            var chronos = app.getBean(ChronosClient.class);
+            var id = chronos.start(OrderWorkflow.class, new Order("automatic", 2));
+            org.awaitility.Awaitility.await().untilAsserted(() ->
+                    assertThat(chronos.output(id, "issue", Receipt.class)).contains(new Receipt("automatic", 500)));
+            assertThat(chronos.inspect(id).orElseThrow().status()).isEqualTo(WorkflowStatus.COMPLETED);
         });
     }
 

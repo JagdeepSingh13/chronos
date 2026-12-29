@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-/** Caller-driven workflow operations. */
+/** Workflow operations. The optional worker also consumes tasks from this queue. */
 public interface ChronosClient {
 
     /** Persist the run and first task. A matching duplicate request returns the same ID. */

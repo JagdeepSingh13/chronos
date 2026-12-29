@@ -39,6 +39,15 @@ class ChronosAutoConfigurationTest {
     }
 
     @Test
+    void validatesWorkerSettingsBeforeStartingThreads() {
+        context.withPropertyValues("chronos.worker.concurrency=0").run(app ->
+                assertThat(app.getStartupFailure()).hasRootCauseMessage("Worker concurrency must be positive"));
+        context.withPropertyValues("chronos.worker.lease-duration=5s", "chronos.worker.heartbeat-interval=4s")
+                .run(app -> assertThat(app.getStartupFailure()).hasRootCauseMessage(
+                        "Heartbeat must be at least 1 ms and at most half the lease duration"));
+    }
+
+    @Test
     void allowsAnEmptyRegistry() {
         context.run(app -> assertThat(app.getBean(WorkflowRegistry.class).find(new WorkflowKey("D", 1))).isEmpty());
     }

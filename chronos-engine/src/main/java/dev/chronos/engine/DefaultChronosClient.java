@@ -4,6 +4,8 @@ import dev.chronos.api.*;
 import dev.chronos.core.*;
 import dev.chronos.engine.store.WorkflowStore;
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 
 /** A tick runs one activity on the caller's thread. */
 public final class DefaultChronosClient implements ChronosClient {
@@ -52,12 +54,27 @@ public final class DefaultChronosClient implements ChronosClient {
 
     @Override
     public Optional<RunView> tickNext() {
-        return store.reserveNext(supported).map(this::execute);
+        return reserveNext().map(this::execute);
+    }
+
+    Optional<WorkflowStore.Invocation> reserveNext() {
+        return store.reserveNext(supported);
+    }
+
+    boolean renew(WorkflowStore.Invocation task) {
+        return store.renew(task);
     }
 
     // Both entry points arrive here after the claim transaction commits.
     private RunView execute(WorkflowStore.Invocation task) {
+        return execute(task, () -> false);
+    }
+
+    RunView execute(WorkflowStore.Invocation task, BooleanSupplier aborted) {
+        if (aborted.getAsBoolean()) throw new CancellationException();
         var outcome = invoke(handlers.get(task.handler()), task.context());
+        // A handler can swallow interruption. Never start a new write after forced shutdown.
+        if (aborted.getAsBoolean()) throw new CancellationException();
         var updated = store.finish(task, outcome);
         return view(updated);
     }

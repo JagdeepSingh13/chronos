@@ -7,6 +7,7 @@ import dev.chronos.core.WorkflowRegistry;
 import dev.chronos.engine.DefaultChronosClient;
 import dev.chronos.engine.store.WorkflowStore;
 import dev.chronos.jdbc.JdbcWorkflowStore;
+import dev.chronos.jdbc.ChronosSchema;
 import java.util.ArrayList;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ListableBeanFactory;
@@ -14,8 +15,10 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.*;
 import org.springframework.context.annotation.Bean;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 
 @AutoConfiguration(afterName = "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration")
+@EnableConfigurationProperties(WorkerProperties.class)
 public class ChronosAutoConfiguration {
     @Bean
     AnnotatedWorkflows annotatedWorkflows(ListableBeanFactory beans) {
@@ -33,8 +36,9 @@ public class ChronosAutoConfiguration {
     @Bean
     @ConditionalOnSingleCandidate(DataSource.class)
     @ConditionalOnMissingBean(WorkflowStore.class)
-    JdbcWorkflowStore workflowStore(DataSource source, WorkflowRegistry registry) {
-        return new JdbcWorkflowStore(source, registry);
+    JdbcWorkflowStore workflowStore(DataSource source, WorkflowRegistry registry, WorkerProperties settings) {
+        if (settings.enabled() && settings.migrate()) ChronosSchema.migrate(source);
+        return new JdbcWorkflowStore(source, registry, settings.leaseDuration());
     }
 
     @Bean
@@ -45,5 +49,13 @@ public class ChronosAutoConfiguration {
         var handlers = new ArrayList<>(annotated.activities());
         activities.orderedStream().forEach(handlers::add);
         return new DefaultChronosClient(store, registry, handlers, annotated);
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "chronos.worker", name = "enabled", havingValue = "true")
+    @ConditionalOnBean(DefaultChronosClient.class)
+    @ConditionalOnMissingBean
+    ChronosWorker chronosWorker(DefaultChronosClient client, WorkerProperties settings) {
+        return new ChronosWorker(client, settings);
     }
 }

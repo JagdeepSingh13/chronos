@@ -105,10 +105,14 @@ class TaskQueueTest {
         var claim = store.reserveNext(supported).orElseThrow();
         var other = new JdbcWorkflowStore(source, registry);
         var stale = new Invocation(claim.handler(), claim.context(), claim.revision(), claim.generation() - 1);
+        assertFalse(other.renew(claim));
+        assertFalse(store.renew(stale));
+        assertTrue(store.renew(claim));
         assertThrows(IllegalStateException.class, () -> other.finish(claim, success));
         assertThrows(IllegalStateException.class, () -> store.finish(stale, success));
 
         sql.update("UPDATE chronos.workflow_task SET lease_until=now() WHERE run_id=?", id);
+        assertFalse(store.renew(claim));
         assertThrows(IllegalStateException.class, () -> store.finish(claim, success));
         assertTrue(store.reserveNext(supported).isEmpty());
         var run = store.find(id).orElseThrow();

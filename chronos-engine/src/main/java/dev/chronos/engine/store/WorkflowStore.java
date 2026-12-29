@@ -30,5 +30,9 @@ public interface WorkflowStore {
     /** Skip busy runs and versions this caller cannot execute. */
     Optional<Invocation> reserveNext(Set<WorkflowKey> supported);
 
+    /** False if the claim has expired or changed hands. Never revives a lease. */
+    boolean renew(Invocation invocation);
+
     WorkflowRun finish(Invocation invocation, StepOutcome outcome);
+    
 }
