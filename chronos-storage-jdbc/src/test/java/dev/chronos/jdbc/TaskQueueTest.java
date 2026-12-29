@@ -114,12 +114,16 @@ class TaskQueueTest {
         sql.update("UPDATE chronos.workflow_task SET lease_until=now() WHERE run_id=?", id);
         assertFalse(store.renew(claim));
         assertThrows(IllegalStateException.class, () -> store.finish(claim, success));
-        assertTrue(store.reserveNext(supported).isEmpty());
         var run = store.find(id).orElseThrow();
         assertEquals(0, run.nextIndex());
         assertEquals(claim.revision(), run.revision());
         assertEquals(2, store.history(id, -1, 10).size());
         assertEquals(List.of("LEASED"), sql.queryForList(
+                "SELECT state FROM chronos.workflow_task WHERE run_id=?", String.class, id));
+        assertTrue(store.reserveNext(supported).isEmpty());
+        assertEquals(WorkflowStatus.REVIEW, store.find(id).orElseThrow().status());
+        assertEquals("LEASE_REVIEW", store.history(id, -1, 10).getLast().kind());
+        assertEquals(List.of("BLOCKED"), sql.queryForList(
                 "SELECT state FROM chronos.workflow_task WHERE run_id=?", String.class, id));
     }
 

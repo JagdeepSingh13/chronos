@@ -48,6 +48,18 @@ public record WorkflowRun(String id, WorkflowDefinition definition, int nextInde
         return currentCall().map(StepSpec.Call::id);
     }
 
+    /** An expired lease proves only that the worker lost permission to finish. */
+    public WorkflowRun leaseExpired(int attempt, boolean originallyIdempotent) {
+        var policy = currentCall().orElseThrow().retry();
+        if (attempt < 1) throw new IllegalArgumentException("Missing attempt");
+        if (originallyIdempotent && policy.idempotent() && attempt < policy.maxAttempts()) {
+            return new WorkflowRun(id, definition, nextIndex, revision + 1, WorkflowStatus.ACTIVE, Optional.empty());
+        }
+        String reason = attempt >= policy.maxAttempts() ? "Lease expired, attempts exhausted"
+                : "Lease expired, outcome unknown and replay unsafe";
+        return new WorkflowRun(id, definition, nextIndex, revision + 1, WorkflowStatus.REVIEW, Optional.of(reason));
+    }
+
     public WorkflowRun apply(StepOutcome outcome) {
         return apply(outcome, 1);
     }

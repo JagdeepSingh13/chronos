@@ -17,6 +17,34 @@ class DomainModelTest {
     private final WorkflowRun run = new WorkflowRun("17", v2, 0);
 
     @Test
+    void backoffIsBoundedAndExistingFixedDelaysStayFixed() {
+        var base = Duration.ofMillis(100);
+        var policy = new RetryPolicy(10, base, Duration.ofMillis(800), true);
+        assertEquals(100, policy.delayMillis(1));
+        for (int i = 0; i < 100; i++) {
+            long second = policy.delayMillis(2);
+            long capped = policy.delayMillis(Integer.MAX_VALUE);
+            assertTrue(second >= 100 && second <= 200);
+            assertTrue(capped >= 400 && capped <= 800);
+        }
+        assertEquals(100, new RetryPolicy(5, base).delayMillis(4));
+        assertEquals(0, RetryPolicy.ONCE.delayMillis(1));
+        assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(2, base, Duration.ZERO, true));
+        assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(2, Duration.ZERO, base, true));
+    }
+
+    @Test
+    void recoveryRequiresBothOriginalAndCurrentPermission() {
+        var policy = new RetryPolicy(2, Duration.ZERO, Duration.ZERO, true);
+        var definition = new WorkflowDefinition(v2.key(), List.of(new StepSpec.Call("A", "work", policy)));
+        var safe = new WorkflowRun("17", definition, 0);
+        assertEquals(WorkflowStatus.REVIEW, safe.leaseExpired(1, false).status());
+        assertEquals(WorkflowStatus.REVIEW, run.leaseExpired(1, true).status());
+        assertEquals(WorkflowStatus.ACTIVE, safe.leaseExpired(1, true).status());
+        assertEquals(WorkflowStatus.REVIEW, safe.leaseExpired(2, true).status());
+    }
+
+    @Test
     void requestsPinAnExactVersion() {
         var v1 = new WorkflowDefinition("D", List.of("A", "B"));
         var registry = new WorkflowRegistry(List.of(v1, v2));

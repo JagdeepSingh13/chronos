@@ -20,7 +20,7 @@ class WorkflowDiscoveryTest {
     @Workflow(name = "text", version = 2)
     static class Text {
         @Step(order = 2)
-        @Retry(maxAttempts = 3, delay = "5s")
+        @Retry(maxAttempts = 3, delay = "5s", maxDelay = "20s", idempotent = true)
         public void save(String input, @FromStep("upper") String text) {
             if (input.equals("busy")) throw new RetryableStepException("private detail");
             if (input.equals("unknown")) throw new IllegalStateException("unexpected");
@@ -40,7 +40,7 @@ class WorkflowDiscoveryTest {
             var plan = registry.find(new WorkflowKey("text", 2)).orElseThrow();
             assertThat(plan.steps()).extracting(StepSpec::id).containsExactly("upper", "save");
             assertThat(((StepSpec.Call) plan.steps().getLast()).retry())
-                    .isEqualTo(new RetryPolicy(3, Duration.ofSeconds(5)));
+                    .isEqualTo(new RetryPolicy(3, Duration.ofSeconds(5), Duration.ofSeconds(20), true));
             var workflows = app.getBean(AnnotatedWorkflows.class);
             var save = workflows.activities().getLast();
             var busy = (StepOutcome.Failure) save.execute(contextFor(workflows, "busy"));

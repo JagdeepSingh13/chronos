@@ -130,10 +130,11 @@ public final class JdbcWorkflowStore implements WorkflowStore {
                 SELECT r.id, r.name, r.definition_version, r.next_index, r.revision, r.status, r.failure
                 FROM chronos.workflow_task t
                 JOIN chronos.workflow_run r ON r.id = t.run_id
-                WHERE t.state = 'READY' AND t.available_at <= statement_timestamp()
+                WHERE ((t.state = 'READY' AND t.available_at <= statement_timestamp())
+                    OR (t.state = 'LEASED' AND t.lease_until <= statement_timestamp()))
                   AND r.status = 'ACTIVE' AND t.direction = 'FORWARD' AND t.step_index = r.next_index
                   AND (r.name, r.definition_version) IN (:plans)
-                ORDER BY t.available_at, t.id
+                ORDER BY CASE WHEN t.state='LEASED' THEN t.lease_until ELSE t.available_at END, t.id
                 LIMIT 1 FOR UPDATE OF r SKIP LOCKED
                 """, Map.of("plans", plans), this::snapshot).stream().findFirst();
     }
@@ -144,7 +145,14 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         var call = current.get();
         var id = UUID.fromString(run.id());
         var claim = claim(id, run.nextIndex(), call.id());
-        if (claim.isEmpty()) return Optional.empty();
+        if (claim.isEmpty()) {
+            // Recovery may park the run or schedule a future retry without invoking Java.
+            var recovered = recoverExpired(id, run, call);
+            if (recovered.isEmpty()) return Optional.empty();
+            run = recovered.get();
+            claim = claim(id, run.nextIndex(), call.id());
+            if (claim.isEmpty()) return Optional.empty();
+        }
 
         var task = claim.get();
         var context = new ActivityContext(id, call.id(), task.id(), task.attempt(),
@@ -154,6 +162,32 @@ public final class JdbcWorkflowStore implements WorkflowStore {
                 revision, id);
         event(id, revision, "TASK_CLAIMED", call.id());
         return Optional.of(new Invocation(call.handler(), context, revision, task.generation()));
+    }
+
+    private record Expired(UUID id, int attempt, boolean idempotent) {}
+
+    // The run is locked. Lock and recheck the task too, since a heartbeat may have renewed it.
+    private Optional<WorkflowRun> recoverExpired(UUID id, WorkflowRun run, StepSpec.Call call) {
+        var expired = jdbc.query("""
+                SELECT id, attempt, idempotent FROM chronos.workflow_task
+                WHERE run_id=? AND step_index=? AND step_id=? AND direction='FORWARD'
+                  AND state='LEASED' AND lease_until <= clock_timestamp() FOR UPDATE
+                """, (rs, n) -> new Expired(rs.getObject("id", UUID.class), rs.getInt("attempt"),
+                rs.getBoolean("idempotent")), id, run.nextIndex(), call.id()).stream().findFirst();
+        if (expired.isEmpty()) return Optional.empty();
+
+        var task = expired.get();
+        var next = run.leaseExpired(task.attempt(), task.idempotent());
+        boolean retry = next.status() == WorkflowStatus.ACTIVE;
+        long delay = retry ? call.retry().delayMillis(task.attempt()) : 0;
+        jdbc.update("""
+                UPDATE chronos.workflow_task SET state=?, owner=NULL, lease_until=NULL, last_error=?,
+                    available_at=clock_timestamp() + ? * interval '1 millisecond'
+                WHERE id=?
+                """, retry ? "READY" : "BLOCKED", next.failureReason().orElse("Lease expired"), delay, task.id());
+        saveSnapshot(id, next);
+        event(id, next.revision(), retry ? "LEASE_RETRY_SCHEDULED" : "LEASE_REVIEW", call.id());
+        return retry && delay == 0 ? Optional.of(next) : Optional.empty();
     }
 
     private record Claim(UUID id, int attempt, long generation) {}
@@ -238,7 +272,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
                     case REVIEW -> "BLOCKED";
                     default -> "FAILED";
                 };
-                long delay = state.equals("READY") ? run.currentCall().orElseThrow().retry().delay().toMillis() : 0;
+                long delay = state.equals("READY") ? run.currentCall().orElseThrow().retry().delayMillis(context.attempt()) : 0;
                 updateTask(invocation, run, state, null, failure.reason(), delay);
                 event(id, next.revision(), state.equals("READY") ? "RETRY_SCHEDULED" : "STEP_" + state, step);
             }
@@ -290,9 +324,9 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         int index = run.nextIndex();
         switch (run.definition().steps().get(index)) {
             case StepSpec.Call call -> jdbc.update("""
-                    INSERT INTO chronos.workflow_task(id,run_id,step_index,step_id,state)
-                    VALUES (?,?,?,?,'READY')
-                    """, UUID.randomUUID(), id, index, call.id());
+                    INSERT INTO chronos.workflow_task(id,run_id,step_index,step_id,state,idempotent)
+                    VALUES (?,?,?,?,'READY',?)
+                    """, UUID.randomUUID(), id, index, call.id(), call.retry().idempotent());
             case StepSpec.Wait wait -> jdbc.update("""
                     INSERT INTO chronos.workflow_wait(run_id,step_index,signal_key,due_at,state)
                     VALUES (?,?,?,clock_timestamp() + ? * interval '1 millisecond','OPEN')

@@ -88,8 +88,8 @@ final class MethodActivity implements Activity {
         if (retry == null) return RetryPolicy.ONCE;
         try {
             Duration delay = DurationStyle.detectAndParse(retry.delay());
-            if (!delay.equals(Duration.ofMillis(delay.toMillis()))) throw new IllegalArgumentException();
-            return new RetryPolicy(retry.maxAttempts(), delay);
+            Duration cap = retry.maxDelay().isEmpty() ? delay : DurationStyle.detectAndParse(retry.maxDelay());
+            return new RetryPolicy(retry.maxAttempts(), delay, cap, retry.idempotent());
         } catch (RuntimeException ex) {
             throw new IllegalArgumentException("Invalid @Retry on " + target, ex);
         }

@@ -4,6 +4,7 @@ import dev.chronos.api.*;
 import dev.chronos.boot.ChronosWorker;
 import dev.chronos.core.*;
 import dev.chronos.jdbc.ChronosSchema;
+import dev.chronos.engine.store.WorkflowStore;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -55,7 +56,11 @@ class WorkerTest {
     };
 
     private ApplicationContextRunner host() {
-        var call = new StepSpec.Call("A", "work", new RetryPolicy(2, Duration.ofMillis(100)));
+        return host(new RetryPolicy(2, Duration.ofMillis(100)));
+    }
+
+    private ApplicationContextRunner host(RetryPolicy policy) {
+        var call = new StepSpec.Call("A", "work", policy);
         return new ApplicationContextRunner().withUserConfiguration(Host.class)
                 .withBean(WorkflowDefinition.class, () -> new WorkflowDefinition(key, List.of(call)))
                 .withBean(Activity.class, () -> handler)
@@ -118,6 +123,30 @@ class WorkerTest {
     private Instant leaseUntil(JdbcTemplate sql, UUID id) {
         return sql.queryForObject("SELECT lease_until FROM chronos.workflow_task WHERE run_id=?",
                 (rs, n) -> rs.getTimestamp(1).toInstant(), id);
+    }
+
+    @Test
+    void pollingRecoversAfterRealLeaseExpiryWithoutManualTicks() {
+        var delay = Duration.ofMillis(100);
+        host(new RetryPolicy(2, delay, delay, true))
+                .withPropertyValues("chronos.worker.lease-duration=1s")
+                .run(app -> {
+                    var worker = app.getBean(ChronosWorker.class);
+                    worker.stop();
+                    var client = app.getBean(ChronosClient.class);
+                    var store = app.getBean(WorkflowStore.class);
+                    var id = client.start(new StartRequest(key, "lost", Map.of()));
+                    var lost = store.reserve(id).orElseThrow();
+                    release.countDown();
+                    worker.start();
+                    await().atMost(Duration.ofSeconds(6)).until(() ->
+                            client.inspect(id).orElseThrow().status() == WorkflowStatus.COMPLETED);
+                    assertThat(started).containsExactly(id);
+                    assertThat(store.renew(lost)).isFalse();
+                    assertThat(client.history(id, -1, 10)).extracting(ChronosClient.RunEvent::kind)
+                            .containsExactly("WORKFLOW_STARTED", "TASK_CLAIMED", "LEASE_RETRY_SCHEDULED",
+                                    "TASK_CLAIMED", "STEP_SUCCEEDED");
+                });
     }
 
     @Test
