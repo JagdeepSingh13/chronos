@@ -64,6 +64,6 @@ Why lock the **run**? Both claiming a task and finishing one can change the same
 
 Every new claim also increments a number called the **generation**. Suppose A reports busy and becomes eligible again. Attempt two can have the same owner and operation ID as attempt one. Its generation is different. A late report from the first attempt cannot overwrite the new result.
 
-**Check yourself.** A returns after six minutes. Can it schedule B? No. The lease expired. Even if Java succeeded externally, Chronos cannot accept that result. The task stays leased until recovery is implemented. Repeating an external operation requires a separate safety decision.
+**Check yourself.** A returns after six minutes. Can it schedule B? No. The lease expired. Even if Java succeeded externally, Chronos cannot accept that result. The next poll applies the [Chapter 8 recovery rules](CHAPTER-08.md). Repeating an external operation requires a separate safety decision.
 
 [TaskQueueTest](../chronos-storage-jdbc/src/test/java/dev/chronos/jdbc/TaskQueueTest.java) races eight callers for one task and checks stale results. Run `./db verify` to reproduce it. [Chapter 6.5](CHAPTER-06-5.md) adds annotated steps. [Chapter 7](CHAPTER-07.md) adds the worker loop and lease renewal.

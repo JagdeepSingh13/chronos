@@ -53,7 +53,7 @@ Use a stable business key when requests may repeat. The same key and input retur
 
 ## 3 · How does an annotation become executable code?
 
-An annotation is a label Java can read at runtime. Look at [Workflow.java](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/Workflow.java). `@Component` lets Spring discover the class and construct the bean. `@Retention(RUNTIME)` keeps the annotation available so Chronos can read its name and version.
+An annotation is a label Java can read at runtime. Look at [Workflow.java](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/annotation/Workflow.java). `@Component` lets Spring discover the class and construct the bean. `@Retention(RUNTIME)` keeps the annotation available so Chronos can read its name and version.
 
 We use reflection, Java’s ability to inspect a class and its methods while the application runs. Chronos reads the annotations once at startup and prepares an activity for each step.
 
@@ -65,9 +65,9 @@ Startup   @Workflow → WorkflowDefinition
 One tick  reserve → load Order and previous outputs → call Spring bean → save outcome
 ```
 
-[AnnotatedWorkflows.register](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/AnnotatedWorkflows.java) reads method metadata at startup. It sorts steps by order and checks their signatures. Duplicate orders, forward references and mismatched result types fail early.
+[AnnotatedWorkflows.register](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/workflow/AnnotatedWorkflows.java) reads method metadata at startup. It sorts steps by order and checks their signatures. Duplicate orders, forward references and mismatched result types fail early.
 
-[MethodActivity.execute](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/MethodActivity.java) reconstructs arguments and calls the Spring bean. The bean's own `@Transactional` can open a transaction for the step. Chronos has already committed its claim. The step's transaction and the Chronos result commit are separate.
+[MethodActivity.execute](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/workflow/MethodActivity.java) reconstructs arguments and calls the Spring bean. The bean's own `@Transactional` can open a transaction for the step. Chronos has already committed its claim. The step's transaction and the Chronos result commit are separate.
 
 ## 4 · What happened in the terminal?
 

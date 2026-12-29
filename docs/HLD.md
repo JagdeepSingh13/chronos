@@ -2,7 +2,7 @@
 
 [Requirements](REQUIREMENTS.md) · [Roadmap](ROADMAP.md) · [Low-level design](LLD.md) · [Design decisions](DECISIONS.md)
 
-**Design target for v1.** Today the Java prototype pins versioned plans, checks typed outcomes, enters waits and discovers definitions in Spring Boot. [Chapter 5](CHAPTER-05.md) adds caller-driven Spring activity execution with PostgreSQL result handoff. [Chapter 6](CHAPTER-06.md) adds queue-wide selection with `tickNext()`. [Chapter 6.5](CHAPTER-06-5.md) translates annotated Spring beans into the same plans and handlers. [Chapter 7](CHAPTER-07.md) adds optional background execution and renewal of active leases. Automatic recovery of expired leases remains planned.
+**Design target for v1.** Today the Java prototype pins versioned plans, checks typed outcomes, enters waits and discovers definitions in Spring Boot. [Chapter 5](CHAPTER-05.md) adds caller-driven Spring activity execution with PostgreSQL result handoff. [Chapter 6](CHAPTER-06.md) adds queue-wide selection with `tickNext()`. [Chapter 6.5](CHAPTER-06-5.md) translates annotated Spring beans into the same plans and handlers. [Chapter 7](CHAPTER-07.md) adds optional background execution and renewal of active leases. [Chapter 8](CHAPTER-08.md) recovers expired leases for explicitly repeat-safe steps and parks unknown outcomes for review. [Chapter 8.5](CHAPTER-08-5.md) commits local Spring JDBC effects with their receipts and caches successful responses from external providers.
 
 [Current implementation and source links](CODE-MAP.md). The sections below describe the longer-term target.
 
@@ -115,7 +115,7 @@ Two identifiers solve different problems. **Generation changes** on every claim 
 | Situation | Design response |
 |---|---|
 | Temporary handler failure | Store the next eligible time and release the worker. Retry the same task within its budget. |
-| Permanent failure or exhausted retries | Keep the cursor at the unfinished step. Fail or start configured compensation. |
+| Permanent failure or exhausted declared transient retries | Keep the cursor at the unfinished step. Fail or start configured compensation. |
 | Wait for approval | Persist a wait and release the thread. A matching signal or due deadline may resolve it once. |
 | Cancellation during a call | Stop scheduling new forward work. Resolve the in-flight result before deciding what needs compensation. |
 | Corrective action fails | Retry the corrective task within its policy, then park for review. |

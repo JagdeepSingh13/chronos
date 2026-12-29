@@ -23,7 +23,7 @@ var id = chronos.start(OrderWorkflow.class, order.id(), order);
 
 The ID tells us the run was saved. Completion comes later. Use `chronos.inspect(id)` to check progress and `chronos.output(id, "issue", Receipt.class)` to read the receipt once it exists.
 
-[ChronosAutoConfiguration](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/ChronosAutoConfiguration.java) creates the worker when enabled with the default client. [ChronosWorker](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/ChronosWorker.java) implements Spring’s `SmartLifecycle`. Spring calls `start()` when the context starts and `stop()` when it closes. In a standalone application that otherwise exits, keep the process alive with `spring.main.keep-alive=true`.
+[ChronosAutoConfiguration](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/ChronosAutoConfiguration.java) creates the worker when enabled with the default client. [ChronosWorker](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/worker/ChronosWorker.java) implements Spring’s `SmartLifecycle`. Spring calls `start()` when the context starts and `stop()` when it closes. In a standalone application that otherwise exits, keep the process alive with `spring.main.keep-alive=true`.
 
 ## 2 · What does a worker actually do?
 
@@ -65,7 +65,7 @@ Chronos releases its claim transaction before calling Java. A step using its own
 2. Keep renewing active tasks while they finish within the grace period.
 3. At the deadline, interrupt the slots and stop renewals. The worker checks for forced shutdown before calling the handler and before starting the result write.
 
-An interrupt is a request. It cannot undo an external call or force an uncooperative handler to exit. A crash can leave a task leased. Deciding when it is safe to repeat that work belongs to [Chapter 8](ROADMAP.md).
+An interrupt is a request. It cannot undo an external call or force an uncooperative handler to exit. A crash can leave a task leased. Deciding when it is safe to repeat that work belongs to [Chapter 8](CHAPTER-08.md).
 
 ## 5 · Watch it happen
 
@@ -82,7 +82,7 @@ This is a graceful restart within one Spring context. [AnnotatedWorkflowTest](..
 
 ## Configuration reference
 
-All settings use the `chronos.worker` prefix. See [WorkerProperties](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/WorkerProperties.java).
+All settings use the `chronos.worker` prefix. See [WorkerProperties](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/worker/WorkerProperties.java).
 
 | Setting | Default | Why |
 |---|---|---|

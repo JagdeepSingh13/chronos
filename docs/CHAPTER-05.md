@@ -61,6 +61,6 @@ Wrapping tick in @Transactional would hold a host transaction across arbitrary h
 | `./db trace reject` | Permanent failure | FAILED. B never starts. |
 | `./db trace throw` | An unexpected exception | REVIEW. The handler might already have changed an external system. |
 
-**Manual mode** · Reservations default to five minutes. Only the [background worker](CHAPTER-07.md) renews leases. A crash, late finish or failed result commit can leave a task leased. Use short handlers during this chapter. Signals, cancellation and automatic reclaim remain on the roadmap. Oversized results go to REVIEW.
+**Manual mode** · Reservations default to five minutes. Only the [background worker](CHAPTER-07.md) renews leases. A crash, late finish or failed result commit can leave a task leased. Use short handlers during this chapter. See [Chapter 8](CHAPTER-08.md) for expired lease recovery. Oversized results go to REVIEW.
 
 [Next · Choose work from the queue](CHAPTER-06.md) · [Roadmap](ROADMAP.md) · [Low-level design](LLD.md)

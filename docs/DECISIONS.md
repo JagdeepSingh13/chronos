@@ -60,3 +60,11 @@ Use the existing ready-task index and lock one run with SKIP LOCKED. A busy run 
 ## Chapter 7 · One polling loop per execution slot
 
 Keep the worker opt-in. Two slots by default give independent runs a chance to progress while keeping pending tasks in PostgreSQL. Separate heartbeat threads keep renewals independent of handler latency. Shutdown wakes idle loops and allows active slots to finish before requesting interruption. The default JDBC worker migrates before polling unless the host manages its own migrations. Expired tasks stay leased until recovery policy is implemented.
+
+## Chapter 8 · Recovery after a lost response
+
+Use the existing polling path to recover expired leases. Require explicit replay permission in both the original task and the current definition. Exhausted unknown outcomes enter REVIEW. Persist one retry deadline so polling and restarts cannot change the selected delay. A receiver may use JdbcIdempotency for effects in its own PostgreSQL transaction. The stable operation ID travels across attempts while the generation fences stale completions.
+
+## Chapter 8.5 · Automatic idempotency
+
+Separate the attempt budget in `@Retry` from the effect contract in [@Idempotent](CHAPTER-08-5.md). Reuse the V2 receipt and stable task UUID. Only same-transaction JDBC effects can commit atomically with the receipt. External calls require receiver deduplication because a response can be lost before the local receipt commits.
