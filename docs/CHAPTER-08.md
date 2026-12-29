@@ -53,7 +53,7 @@ Do not use the attempt number or generate a new UUID on each call. Omit `@Idempo
 | Lease expired and replay safety is unknown | REVIEW | REVIEW |
 | Unexpected runtime exception | REVIEW | REVIEW |
 
-Why REVIEW on the last crash? The last attempt may already have succeeded. A person needs to reconcile the receiver’s records before deciding what happened. Automated review resolution is planned for Chapter 9.
+Why REVIEW on the last crash? The last attempt may already have succeeded. A person needs to reconcile the receiver’s records before deciding what happened. [Chapter 9](CHAPTER-09.md) adds an audited decision after operator reconciliation.
 
 The worker, `tick(id)` and `tickNext()` all use this path. A poll can record `LEASE_REVIEW` or `LEASE_RETRY_SCHEDULED` and return empty because no Java handler ran. Read `inspect` and `history` to see the decision.
 

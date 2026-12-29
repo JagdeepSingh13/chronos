@@ -68,4 +68,4 @@ Run `./db trace idempotency`. [AutomaticIdempotencyTest.restart](../chronos-spri
 
 **Upgrade from Chapter 8.** Rebuild workflow classes. Remove the old `idempotent` argument from `@Retry`. Choose the mode that matches the actual effect. Keep existing workflow versions on their original receiver contract and publish a new version when it changes. V2 already contains the receipt table. Keep receipts for the full replay window. A fresh workflow start has new task IDs, so keep using a business key for duplicate submissions.
 
-[Previous · Recovery](CHAPTER-08.md) · [Roadmap](ROADMAP.md)
+[Previous · Recovery](CHAPTER-08.md) · [Next · Long-running workflows](CHAPTER-09.md) · [Roadmap](ROADMAP.md)

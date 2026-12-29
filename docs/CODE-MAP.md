@@ -84,3 +84,38 @@ Use this table as a lookup when you have a question. The five Maven modules shar
 ## Automatic idempotency
 
 Follow [Chapter 8.5](CHAPTER-08-5.md) from [MethodActivity.executeOnce](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/workflow/MethodActivity.java) to [JdbcIdempotency](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcIdempotency.java). JDBC runs the method inside the receipt transaction. EXTERNAL runs it before the receipt write. Both return a saved result on replay.
+
+## Module dependencies
+
+Each arrow points from a Maven module to a Chronos dependency declared in its POM. The [README diagram](../README.md#architecture) shows Spring wiring and runtime calls.
+
+```mermaid
+flowchart TD
+    starter["chronos-spring-boot-starter"] --> boot["chronos-spring-boot-autoconfigure"]
+    starter --> jdbc["chronos-storage-jdbc"]
+    boot --> jdbc
+    boot --> engine["chronos-engine"]
+    boot --> core["chronos-core"]
+    jdbc --> engine
+    engine --> core
+```
+
+The engine owns the `WorkflowStore` and `WorkflowCodec` interfaces. Spring injects `JdbcWorkflowStore` and `AnnotatedWorkflows` as their default implementations. This lets the engine call both adapters without importing JDBC or Spring.
+
+### Shared core at runtime
+
+| Caller | Interaction with chronos-core |
+| --- | --- |
+| `ChronosAutoConfiguration` | Combines annotated and manually supplied `WorkflowDefinition` objects into one `WorkflowRegistry`. |
+| `DefaultChronosClient` | Implements `ChronosClient`, indexes `Activity` handlers, calls `runnableKeys()` at construction and `validate()` on start, and converts `WorkflowRun` snapshots to `RunView`. |
+| `MethodActivity` | Implements `Activity`, binds arguments from `ActivityContext` and returns a `StepOutcome`. |
+| `JdbcWorkflowStore` | Gets core transitively through the engine. Calls `WorkflowRegistry.find()` to restore a plan, `WorkflowRun.apply()` on finish and `leaseExpired()` during recovery. |
+
+The JDBC store commits the claim before the engine invokes the activity. A separate transaction records the outcome and schedules any next step.
+
+## Chapter 9 · Pause, resume and clean up
+
+1. [AnnotatedWorkflows](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/workflow/AnnotatedWorkflows.java) places a wait before its method and attaches each compensation to its forward call.
+2. [WaitInbox](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/WaitInbox.java) records delivery IDs and decides whether a signal or deadline closes an open wait.
+3. [WorkflowRun](../chronos-core/src/main/java/dev/chronos/core/WorkflowRun.java) decides what follows a resume, cancellation or review. [JdbcWorkflowStore](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java) saves that decision and schedules the next eligible action.
+4. Follow [Chapter 9](CHAPTER-09.md) alongside `./db trace approval`.

@@ -28,7 +28,7 @@ This is the Java model in isolation. The short constructor creates a version 1 d
 
 Suppose tomorrow we insert an approval step between quote and issue. Index 1 now means approval. Existing orders must continue to use their original plan. [WorkflowRegistry](../chronos-core/src/main/java/dev/chronos/core/WorkflowRegistry.java) looks up the exact name and version stored on the run.
 
-Each [StepSpec](../chronos-core/src/main/java/dev/chronos/core/StepSpec.java) describes either a Java call or a wait. A call names the handler and its retry policy. A wait records what signal to expect and how long to wait. Today we can enter a wait. Resuming it comes later.
+Each [StepSpec](../chronos-core/src/main/java/dev/chronos/core/StepSpec.java) describes either a Java call or a wait. A call names the handler and its retry policy. A wait records what signal to expect and how long to wait. [Chapter 9](CHAPTER-09.md) explains how signals and timers resume a wait.
 
 ## 3 · Who reports success or failure?
 

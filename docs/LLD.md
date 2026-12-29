@@ -6,7 +6,7 @@ This is an implementation contract for Chapters 2–12. Names and signatures bel
 
 ## 1. Start from the code we have
 
-WorkflowDefinition holds typed steps and a WorkflowKey. WorkflowRegistry.find requires an exact version. Its validate method checks available handlers. WorkflowRun applies outcomes and derives wait entry. Transient failures with budget remaining stay active. Uncertain effects enter REVIEW. DefaultChronosClient.tick reserves one due task by run ID, invokes the host handler, and commits via JdbcWorkflowStore.finish. DefaultChronosClient.tickNext selects across supported versions. Both paths share reserveLocked, execute and finish. Retry dates are persisted. [Chapter 7](CHAPTER-07.md) adds a Spring SmartLifecycle bean called ChronosWorker. Each TaskWorker slot reserves and executes one invocation before polling again. A separate scheduler renews active leases with a guarded update. [Chapter 8](CHAPTER-08.md) adds expired lease recovery. Signal consumption remains future work.
+WorkflowDefinition holds typed steps and a WorkflowKey. WorkflowRegistry.find requires an exact version. Its validate method checks available handlers. WorkflowRun applies outcomes and derives wait entry. Transient failures with budget remaining stay active. Uncertain effects enter REVIEW. DefaultChronosClient.tick reserves one due task by run ID, invokes the host handler, and commits via JdbcWorkflowStore.finish. DefaultChronosClient.tickNext selects across supported versions. Both paths share reserveLocked, execute and finish. Retry dates are persisted. [Chapter 7](CHAPTER-07.md) adds a Spring SmartLifecycle bean called ChronosWorker. Each TaskWorker slot reserves and executes one invocation before polling again. A separate scheduler renews active leases with a guarded update. [Chapter 8](CHAPTER-08.md) adds expired lease recovery. [Chapter 9](CHAPTER-09.md) uses the same poller for due timers and compensation.
 
 ## 2. Maven dependencies and class ownership
 
@@ -35,13 +35,16 @@ The parent aggregates builds. No executable server or sample application. Lower 
 
 ## 3. Public API and internal contracts
 
-Current operations. Signal and cancellation APIs are deferred to Chapter 9. Host code sees the client and activity types. SQL, locks and claim generations stay internal.
+Host code sees the client and activity types. SQL, locks and claim generations stay internal.
 
 ```java
 interface ChronosClient {
     UUID start(StartRequest request);
     UUID start(Class<?> workflow, String businessKey, Object input);
     UUID start(Class<?> workflow, Object input);
+    void signal(UUID runId, String signal, String deliveryId, Map<String,String> payload);
+    void cancel(UUID runId, String requestId);
+    void resolve(UUID runId, ReviewDecision decision);
     <T> Optional<T> output(UUID runId, String stepId, Class<T> type);
     Optional<RunView> tick(UUID runId);
     Optional<RunView> tickNext();
@@ -64,7 +67,7 @@ interface Activity {
 
 ## 4. State transitions
 
-The cursor counts the successful forward steps. On a failed step the cursor stays put. Compensation walks successful forward results backwards using separate corrective tasks. It does not erase the original history.
+The cursor identifies the next forward step until compensation starts. During cleanup it identifies the original step being reversed. Compensation walks successful forward results backwards using separate corrective tasks. It does not erase the original history.
 
 ```mermaid
 stateDiagram-v2
@@ -88,13 +91,13 @@ stateDiagram-v2
     COMPENSATING --> REVIEW: cleanup exhausted
 ```
 
-The diagram shows the main paths. A first wait can start in WAITING. A last wait can complete directly when resolved. Missing plan versions and unresolved effects can park any nonterminal run in REVIEW. REVIEW parks work pending an explicit audited operator decision. Do not automatically resume uncertain calls. COMPLETED, FAILED and CANCELLED are final. Reject stale commands, preserve accepted duplicate receipts and never advance twice.
+The diagram shows the main paths. A first wait can start in WAITING. A last wait can complete directly when resolved. Workers skip missing plan versions. Unresolved effects enter REVIEW. REVIEW parks work pending an explicit audited operator decision. Do not automatically resume uncertain calls. COMPLETED, FAILED and CANCELLED are final. Reject stale commands, preserve accepted duplicate receipts and never advance twice.
 
 **Task states** · READY → LEASED → SUCCEEDED. A transient failure returns the same task to READY with a future due time. A permanent failure sets FAILED. Cancellation can mark unclaimed work CANCELLED. Lease recovery replaces the owner and increments the generation if repeat-safe. Uncertain work can be parked as BLOCKED for review. A run has at most one outstanding sequential task or one unresolved wait.
 
 ## 5. PostgreSQL model
 
-[Chapter 4](CHAPTER-04.md) implements the schema, idempotent starts, snapshot and history reads, and the reserve/finish transaction pair. WorkflowStore groups atomic writes by operation. JdbcWorkflowStore uses TransactionTemplate internally. Event sequence starts at zero. Pass -1 to history to include the start event. Missing pinned definitions raise an error. Parking missing versions for review is future work. See the [current path](CODE-MAP.md).
+[Chapter 4](CHAPTER-04.md) implements the schema, idempotent starts, snapshot and history reads, and the reserve/finish transaction pair. WorkflowStore groups atomic writes by operation. JdbcWorkflowStore uses TransactionTemplate internally. Event sequence starts at zero. Pass -1 to history to include the start event. A direct lookup with a missing or changed plan raises an error. The shared poller skips incompatible versions without modifying them. See the [current path](CODE-MAP.md).
 
 
 ```mermaid
@@ -106,15 +109,15 @@ erDiagram
     WORKFLOW_WAIT o|--o| RUN_SIGNAL : consumes
 ```
 
-Plans and handler implementations live in the deployment. PostgreSQL stores the exact plan reference, not executable code. Use UUID primary keys for runs and tasks, bigint counters, timestamptz deadlines from the database clock and JSONB for bounded versioned data.
+Plans and handler implementations live in the deployment. V3 stores a structural plan snapshot alongside the version. Legacy rows retain version-only matching. Use UUID primary keys for runs and tasks, bigint counters, timestamptz deadlines from the database clock and JSONB for bounded versioned data.
 
 | Table | Fields and keys |
 |---|---|
-| workflow_run | id PK, name, definition_version, business_key, input, status, next_index, revision, failure, terminal_target, created_at, updated_at. Unique (name, business_key) across versions. |
+| workflow_run | id PK, name, definition_version, plan, business_key, input, status, next_index, revision, failure, terminal_target, created_at, updated_at. Unique (name, business_key) across versions. |
 | operation_receipt | operation_id PK, operation, input, output, created_at. The receiver commits local writes and the cached result together. |
 | workflow_task | id PK, run_id FK, step_index, step_id, direction, idempotent, state, available_at, attempt, owner, generation, lease_until, output, last_error. Unique (run_id, direction, step_index). Task ID is the stable operation ID. |
 | run_event | run_id FK, sequence, kind, task_id when relevant, attempt, request_id when relevant, detail, occurred_at. PK (run_id, sequence). Sequence equals the resulting run revision. |
-| workflow_wait | run_id FK, step_index, signal_key, due_at, state, consumed_delivery_id. PK (run_id, step_index). A timed sleep uses a deadline alone. |
+| workflow_wait | run_id FK, step_index, step_id, signal_key, due_at, state, consumed_delivery_id. PK (run_id, step_index). A timed sleep uses a deadline alone. |
 | run_signal | run_id FK, delivery_id, signal_key, payload, received_at, disposition. PK (run_id, delivery_id). A matching delivery may be consumed at most once. |
 
 **Constraints and indexes**
@@ -127,7 +130,7 @@ Plans and handler implementations live in the deployment. PostgreSQL stores the 
 
 ## 6. Transaction boundaries and ordering
 
-All operations that change a run acquire its row first, then its task or wait, then any matching signal. In [Chapter 6](CHAPTER-06.md), lockNext filters active runs by exact name and version pairs and ready forward tasks by cursor and database time. Chapter 8 includes expired LEASED tasks. Order by available_at for READY tasks or lease_until for LEASED tasks, break ties by task ID and take one run with `FOR UPDATE OF r SKIP LOCKED`. Recheck expiry under the task lock. A permitted replay returns to READY with a persisted deadline. Otherwise record LEASE_REVIEW and block the task. Recheck eligibility under the lock. Keep batches small. Heartbeats may update a task alone with an owner and generation predicate and never acquire the run afterward.
+All operations that change a run acquire its row first, then its task or wait, then any matching signal. In [Chapter 6](CHAPTER-06.md), lockNext filters active runs by exact name and version pairs and ready forward tasks by cursor and database time. Chapter 9 combines READY tasks, expired leases and OPEN waits. Order by available_at, lease_until or due_at respectively, break ties by run ID and take one run with `FOR UPDATE OF r SKIP LOCKED`. Recheck expiry under the task lock. A permitted replay returns to READY with a persisted deadline. Otherwise record LEASE_REVIEW and block the task. Recheck eligibility under the lock. Keep batches small. Heartbeats may update a task alone with an owner and generation predicate and never acquire the run afterward.
 
 | Transaction | Checks and writes before commit |
 |---|---|
@@ -137,7 +140,8 @@ All operations that change a run acquire its row first, then its task or wait, t
 | Finish | Verify run position, direction, task state, owner, generation and unexpired lease. On success persist output, mark task succeeded, update run and append event. Insert the next task or wait in this same transaction unless terminal. |
 | Retry | On eligible failure store the reason and a bounded jittered delay, release ownership and preserve index and operation ID. Exhaustion follows failure policy. |
 | Signal or deadline | Deduplicate delivery, store early signals, and atomically resolve the first eligible match. Check stored signals on wait entry. Under the run lock, a matching signal accepted before the deadline wins. At or after the deadline timeout wins. Record late inputs without scheduling duplicate work. |
-| Cancel | Lock the run, persist intent and stop issuing forward tasks. Cancel unclaimed work and unresolved waits. If already leased, capture a known effect before cleanup or enter REVIEW on uncertainty. |
+| Cancel | Lock the run, persist intent and stop issuing forward tasks. Cancel untouched work and unresolved waits. An attempted task in backoff needs review. If already leased, capture a known effect before cleanup or enter REVIEW on uncertainty. |
+| Review | Lock the run, match REVIEW and the expected revision, record evidence and resolve the blocked effect atomically. Confirm completion before leaving blocked cleanup. |
 | Compensate | Use reverse order over successful compensable steps. Create one corrective task at a time with its own stable ID. Finish at the recorded terminal target. Escalate exhausted cleanup to REVIEW. |
 
 **Worked race** · R17 has completed A. Worker W1 owns B generation 1. Its lease expires. W2 reclaims repeat-safe B as generation 2. W1 eventually reports success. Its update must affect zero current claims. No event, cursor change or C task is allowed from W1. Only a valid current report may commit the B → C transition.

@@ -68,3 +68,7 @@ Use the existing polling path to recover expired leases. Require explicit replay
 ## Chapter 8.5 · Automatic idempotency
 
 Separate the attempt budget in `@Retry` from the effect contract in [@Idempotent](CHAPTER-08-5.md). Reuse the V2 receipt and stable task UUID. Only same-transaction JDBC effects can commit atomically with the receipt. External calls require receiver deduplication because a response can be lost before the local receipt commits.
+
+## Chapter 9 · Long-running workflows
+
+The run row serializes signals, deadlines, completion and cancellation. Buffered delivery leaves the lease revision intact. A cancellation during a live claim adds one revision and permits only that fenced claim to report its result. Reverse tasks reuse the same queue and keep their own operation IDs. A missing definition on one replica cannot prove the version is permanently unavailable, so the poller leaves it for compatible workers. Hosts authorize review decisions and supply evidence.
