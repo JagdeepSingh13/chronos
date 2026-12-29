@@ -6,7 +6,7 @@ This is an implementation contract for Chapters 2–12. Names and signatures bel
 
 ## 1. Start from the code we have
 
-WorkflowDefinition holds typed steps and a WorkflowKey. WorkflowRegistry.find requires an exact version. Its validate method checks available handlers. WorkflowRun applies outcomes and derives wait entry. Transient failures with budget remaining stay active. Uncertain effects enter REVIEW. DefaultChronosClient.tick reserves one due task by run ID, invokes the host handler, and commits via JdbcWorkflowStore.finish. DefaultChronosClient.tickNext selects across supported versions. Both paths share reserveLocked, execute and finish. Retry dates are persisted. Autonomous workers, lease recovery and signal consumption remain future work.
+WorkflowDefinition holds typed steps and a WorkflowKey. WorkflowRegistry.find requires an exact version. Its validate method checks available handlers. WorkflowRun applies outcomes and derives wait entry. Transient failures with budget remaining stay active. Uncertain effects enter REVIEW. DefaultChronosClient.tick reserves one due task by run ID, invokes the host handler, and commits via JdbcWorkflowStore.finish. DefaultChronosClient.tickNext selects across supported versions. Both paths share reserveLocked, execute and finish. Retry dates are persisted. [Chapter 7](CHAPTER-07.md) adds a Spring SmartLifecycle bean called ChronosWorker. Each TaskWorker slot reserves and executes one invocation before polling again. A separate scheduler renews active leases with a guarded update. Expired lease recovery and signal consumption remain future work.
 
 ## 2. Maven dependencies and class ownership
 

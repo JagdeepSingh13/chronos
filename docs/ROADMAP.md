@@ -2,7 +2,7 @@
 
 [HLD](HLD.md) · [LLD](LLD.md) · [Decisions](DECISIONS.md)
 
-**[Chapter 6.5 complete](CHAPTER-06-5.md)** · [Follow the code](CODE-MAP.md) · [Requirements](REQUIREMENTS.md)
+**[Chapter 7 complete](CHAPTER-07.md)** · [Follow the code](CODE-MAP.md) · [Requirements](REQUIREMENTS.md)
 
 Start with [the problem Chronos solves](CHAPTER-01.md) or jump to [the Spring API](CHAPTER-06-5.md). The completed chapters below link to the implementation walkthroughs.
 
@@ -15,7 +15,7 @@ Start with [the problem Chronos solves](CHAPTER-01.md) or jump to [the Spring AP
 | [5 · Execution engine](CHAPTER-05.md) | Build the coordinator, pure decisions, start and inspect paths, handler resolution, output handoff and finalization. Invoke one step under caller control. | One accepted completion writes the result, current state, event and next work together. Repeating it creates no extra task. |
 | [6 · Task queue](CHAPTER-06.md) | Implement due selection, short claims, ownership, generation and lease predicates. | Competing claimers cannot acquire the same valid lease. A stale completion writes nothing. |
 | [6.5 · Spring annotations](CHAPTER-06-5.md) | Discover workflow beans, validate ordered steps, bind typed inputs and pass saved results between methods. | A second Spring context can finish an annotated workflow using the first context’s saved output. |
-| 7 · Worker runtime | Connect the claim loop, executor, bounded concurrency, renewals, backpressure and graceful stop. | One process drains eligible work without holding a database connection through handler calls. |
+| [7 · Worker runtime](CHAPTER-07.md) | Connect the claim loop, executor, bounded concurrency, renewals, backpressure and graceful stop. | One process drains eligible work without holding a database connection through handler calls. |
 | 8 · Recovery | Add bounded retries, backoff, safe reclaim, receiver deduplication contract and review for uncertain effects. | Repeat the B crash experiment. Verify independent effects and attempts separately. Restart during backoff. |
 | 9 · Long-running workflows | 9a · Persist waits and signals. 9b · Coordinate cancellation and compensation. 9c · Verify version compatibility and audited review resolution. | One winner per wait. Corrective work survives restart. An old execution never silently changes versions. |
 | 10 · Boot distribution | Complete the starter, host DataSource integration, typed settings, bean overrides and lifecycle hooks. | A minimal Spring context discovers Chronos through the packaged dependency, runs work, shuts down and resumes against the same database. |
@@ -25,10 +25,11 @@ Start with [the problem Chronos solves](CHAPTER-01.md) or jump to [the Spring AP
 ## Release boundaries
 
 - **After Chapter 5** · One persisted step under explicit control. No unattended worker yet.
+- **After Chapter 7** · Optional Spring worker with bounded concurrency, lease renewal and graceful shutdown.
 - **After Chapter 8** · A single-process sequential engine with recovery for repeat-safe tasks.
 - **After Chapter 10** · An installable embedded Boot starter.
 - **After Chapter 12** · A documented portfolio release with measured limits.
 
-## Next · Chapter 7
+## Next · Chapter 8
 
-Give a Spring-managed worker a bounded number of execution slots. Claim work only when a slot is available, renew active leases and stop taking work during shutdown. Keep the manual tick methods available.
+Decide which expired tasks are safe to repeat. Test a crash after an external effect but before its result is saved. Verify receiver deduplication and park uncertain work for review.

@@ -41,6 +41,6 @@ That distinction explains the design. We can protect workflow progress with tran
 
 ## What we designed and what runs today
 
-The [high-level design](HLD.md) shows the components. The [low-level design](LLD.md) describes their contracts and tables. Both include future work. Today a caller triggers each step. The [roadmap](ROADMAP.md) separates background execution and crash recovery into later chapters.
+The [high-level design](HLD.md) shows the components. The [low-level design](LLD.md) describes their contracts and tables. Both include future work. [Chapter 7](CHAPTER-07.md) adds a worker that triggers steps automatically. Crash recovery comes later in the [roadmap](ROADMAP.md).
 
 [Next · Why five Maven modules?](CHAPTER-02.md)

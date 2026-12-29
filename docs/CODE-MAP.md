@@ -11,6 +11,8 @@ client.tick(id)          → B reads A's output and finishes
 client.tick(id)          → empty, there is no more work
 ```
 
+**Who drives automatic work?** Spring starts [ChronosWorker](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/ChronosWorker.java). Each [TaskWorker](../chronos-engine/src/main/java/dev/chronos/engine/TaskWorker.java) slot calls reserveNext, schedules a heartbeat, then calls execute. Follow [Chapter 7](CHAPTER-07.md) with `./db trace worker`.
+
 ## First pass · One tick
 
 In VS Code, use Cmd+P to find a file and Cmd+Shift+O to find a method. Follow these lines in [DefaultChronosClient](../chronos-engine/src/main/java/dev/chronos/engine/DefaultChronosClient.java).
@@ -20,7 +22,7 @@ In VS Code, use Cmd+P to find a file and Cmd+Shift+O to find a method. Follow th
 return store.reserve(runId).map(this::execute);
 
 // tickNext()
-return store.reserveNext(supported).map(this::execute);
+return reserveNext().map(this::execute);
 ```
 
 `map` calls `execute` only when a task was reserved. Both entry points share this method. It calls the handler and saves its result. See [Chapter 6](CHAPTER-06.md) for how the queue picks a run.

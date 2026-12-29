@@ -69,6 +69,6 @@ for (var r : List.of(run, retry, waiting)) {
 
 Try replacing the second success with `retry.apply(busy, 2)`. The second failure exhausts the two-attempt budget. An uncertain external result goes to REVIEW immediately.
 
-This exercise supplies outcomes by hand. Each apply increments the revision once. The [full engine](CODE-MAP.md) also records a claim before each result. A caller must trigger retries with tick. No database or background process runs here.
+This exercise supplies outcomes by hand. Each apply increments the revision once. The [full engine](CODE-MAP.md) also records a claim before each result. A manual tick or the [worker](CHAPTER-07.md) triggers each due retry. No database or background process runs here.
 
 [Next · Save progress in PostgreSQL](CHAPTER-04.md)

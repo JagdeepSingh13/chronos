@@ -28,7 +28,7 @@ The root aggregates five modules and manages their versions. Each child declares
 
 - Chapter 3 uses immutable string maps at the API boundary. Chapter 4 stores input and output as JSONB, with a 64 KiB limit per encoded map.
 - Chapter 4 · The host explicitly migrates the chronos schema. Compare version and stored JSONB directly for duplicate starts. Keep deduplication records until a retention policy is agreed.
-- Chapter 7 · Pick lease duration, heartbeat interval, concurrency and shutdown grace period from handler behavior and pool capacity.
+- Chapter 7 · [Worker settings](CHAPTER-07.md) are configurable per application.
 - Chapter 9 · Specify operator permissions and evidence required to resolve uncertain external effects.
 
 When revising a decision, record the failure that motivates it, options considered, the new invariant, and which chapter will demonstrate it.
@@ -56,3 +56,7 @@ Use the existing ready-task index and lock one run with SKIP LOCKED. A busy run 
 - The class-based start accepts an explicit business key for deduplication. The two-argument convenience form uses a fresh UUID. The output API reads a saved successful step and returns empty for absent or void results.
 - Only an explicit RetryableStepException reports a transient failure. Unknown runtime failures still go to REVIEW. The adapter stores a generic reason to keep exception details out of history.
 - Integration change for custom implementations · ChronosClient gains typed start and output methods, WorkflowStore gains output lookup and DefaultChronosClient receives a WorkflowCodec. The starter supplies these dependencies automatically.
+
+## Chapter 7 · One polling loop per execution slot
+
+Keep the worker opt-in. Two slots by default give independent runs a chance to progress while keeping pending tasks in PostgreSQL. Separate heartbeat threads keep renewals independent of handler latency. Shutdown wakes idle loops and allows active slots to finish before requesting interruption. The default JDBC worker migrates before polling unless the host manages its own migrations. Expired tasks stay leased until recovery policy is implemented.

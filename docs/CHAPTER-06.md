@@ -18,7 +18,7 @@ We added a second way to reserve work. Compare the two methods in [DefaultChrono
 return store.reserve(runId).map(this::execute);
 
 // tickNext()
-return store.reserveNext(supported).map(this::execute);
+return reserveNext().map(this::execute);
 ~~~
 
 Only the selection changes. Both calls reach the same Chapter 5 method that invokes Java and saves the outcome.
@@ -66,4 +66,4 @@ Every new claim also increments a number called the **generation**. Suppose A re
 
 **Check yourself.** A returns after six minutes. Can it schedule B? No. The lease expired. Even if Java succeeded externally, Chronos cannot accept that result. The task stays leased until recovery is implemented. Repeating an external operation requires a separate safety decision.
 
-[TaskQueueTest](../chronos-storage-jdbc/src/test/java/dev/chronos/jdbc/TaskQueueTest.java) races eight callers for one task and checks stale results. Run `./db verify` to reproduce it. [Chapter 6.5](CHAPTER-06-5.md) adds annotated steps. [Chapter 7](ROADMAP.md) will add the worker loop and lease renewal.
+[TaskQueueTest](../chronos-storage-jdbc/src/test/java/dev/chronos/jdbc/TaskQueueTest.java) races eight callers for one task and checks stale results. Run `./db verify` to reproduce it. [Chapter 6.5](CHAPTER-06-5.md) adds annotated steps. [Chapter 7](CHAPTER-07.md) adds the worker loop and lease renewal.
