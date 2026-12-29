@@ -8,4 +8,6 @@ import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
 @ImportAutoConfiguration(ChronosAutoConfiguration.class)
-public @interface EnableChronos {}
+public @interface EnableChronos {
+    
+}

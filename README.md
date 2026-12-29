@@ -6,9 +6,11 @@ Chronos is an embedded workflow engine for Spring Boot. It runs ordered Java met
 
 ## Architecture
 
-![Spring Boot wires the Chronos engine and worker. The engine invokes workflow methods through MethodActivity and delegates persistence to JDBC, which applies core state transitions and writes to PostgreSQL.](docs/assets/chronos-architecture.png)
+![Spring registers plans in chronos-core. The engine validates starts against the registry, invokes activities and calls WorkflowStore. JDBC applies core state transitions and persists results in PostgreSQL.](docs/assets/chronos-architecture.png)
 
-The engine commits a task claim before invoking the workflow method. It saves the outcome and schedules any next step in a separate transaction. [Editable diagram](docs/assets/chronos-architecture.excalidraw)
+Spring builds a shared `WorkflowRegistry`. The engine uses it to validate starts and select runnable workflows. The JDBC store uses it to restore each run’s definition, then calls `WorkflowRun.apply()` to decide what happens next.
+
+[Module dependencies](docs/CODE-MAP.md#module-dependencies) · [Editable diagram](docs/assets/chronos-architecture.excalidraw)
 
 ## Run locally
 
@@ -88,12 +90,23 @@ var receipt = chronos.output(id, "issue", ReceiptWorkflow.Receipt.class);
 
 **External effects require deduplication.** A step can finish its work before Chronos records its success. For remote calls, use `@Idempotent(mode = Idempotent.Mode.EXTERNAL)` and forward `ActivityContext.operationId()` to a receiver that deduplicates requests. For local JDBC writes, `@Idempotent` can commit the write and its receipt in one transaction on the same `DataSource`. See [idempotency and crash recovery](docs/CHAPTER-08-5.md).
 
-**Upgrading from V1** — Apply [migration V2](chronos-storage-jdbc/src/main/resources/chronos/migration/V2__crash_recovery.sql) before running this version. Existing tasks remain ineligible for crash replay.
+## Wait for approval
+
+Put `@Await(id = "approval", signal = "approved", timeout = "2d")` on the shipping step. Chronos releases the worker while the order waits. Your approval endpoint resumes the run with a stable delivery ID.
+
+```java
+chronos.signal(runId, "approved", "event-71", Map.of("by", "Alice"));
+```
+
+Use `chronos.cancel(runId, "cancel-42")` to stop forward work. A method annotated with `@Compensate("reserve")` can release an earlier hold. [Chapter 9](docs/CHAPTER-09.md) covers deadlines, restart behavior, cleanup and operator review.
+
+**Upgrade** · Apply Flyway through [V3](chronos-storage-jdbc/src/main/resources/chronos/migration/V3__long_running.sql) before polling. Runs created before V3 use name and version only. Keep compatible definitions deployed until those runs finish.
 
 ## Development
 
 | Command | Purpose |
 | --- | --- |
+| `./db trace approval` | Restart during a wait, deduplicate approval and cancel a second order. |
 | `mvn test` | Run tests that require no database. |
 | `./db verify` | Run the full build with PostgreSQL integration tests. |
 | `./db stop` | Stop PostgreSQL and retain its data. |

@@ -4,7 +4,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 
-public record WorkflowDefinition(WorkflowKey key, List<StepSpec> steps) {
+public record WorkflowDefinition(
+    WorkflowKey key, 
+    List<StepSpec> steps
+) {
 
     public WorkflowDefinition {
         Objects.requireNonNull(key);
@@ -13,6 +16,8 @@ public record WorkflowDefinition(WorkflowKey key, List<StepSpec> steps) {
 
         var seen = new HashSet<String>();
         for (var step : steps) {
+            if (step instanceof StepSpec.Call call && call.compensation() != null && !seen.add(call.compensation().id()))
+                throw new IllegalArgumentException("Duplicate compensation ID");
             if (!seen.add(step.id())) throw new IllegalArgumentException("Duplicate step: " + step.id());
         }
     }

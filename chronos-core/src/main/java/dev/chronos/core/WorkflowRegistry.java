@@ -43,8 +43,10 @@ public final class WorkflowRegistry {
 
     private Optional<String> missingHandler(WorkflowDefinition plan, Set<String> handlers) {
         for (var step : plan.steps()) {
-            if (step instanceof StepSpec.Call call && !handlers.contains(call.handler())) {
-                return Optional.of(call.handler());
+            if (step instanceof StepSpec.Call call) {
+                if (!handlers.contains(call.handler())) return Optional.of(call.handler());
+                var undo = call.compensation();
+                if (undo != null && !handlers.contains(undo.handler())) return Optional.of(undo.handler());
             }
         }
         return Optional.empty();

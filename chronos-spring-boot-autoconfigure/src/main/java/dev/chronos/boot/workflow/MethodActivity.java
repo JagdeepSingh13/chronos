@@ -7,6 +7,7 @@ import dev.chronos.boot.annotation.FromStep;
 import dev.chronos.boot.annotation.Idempotent;
 import dev.chronos.boot.annotation.Retry;
 import dev.chronos.boot.annotation.Step;
+import dev.chronos.boot.annotation.Compensate;
 import dev.chronos.core.RetryPolicy;
 import dev.chronos.core.StepOutcome;
 import dev.chronos.core.StepSpec;
@@ -25,6 +26,7 @@ import org.springframework.util.ReflectionUtils;
 
 /** Bind arguments once, then invoke the actual Spring bean for each attempt. */
 final class MethodActivity implements Activity {
+
     private final JdbcIdempotency receipts;
     private final Idempotent protection;
     private final Object bean;
@@ -43,11 +45,20 @@ final class MethodActivity implements Activity {
         StepValidator.validate(bean, target, protection, receipts);
         resultType = target.getReturnType();
         var step = target.getAnnotation(Step.class);
-        String id = step.id().isEmpty() ? target.getName() : step.id();
+        String explicit = step == null ? target.getAnnotation(Compensate.class).id() : step.id();
+        String id = explicit.isEmpty() ? target.getName() : explicit;
         if (outputs.containsKey(id)) throw new IllegalArgumentException("Duplicate step id on " + target);
         // Qualify local ids by plan. The name length keeps names containing ':' unambiguous.
         String handler = "spring:" + key.name().length() + ":" + key.name() + ":" + key.version() + ":" + id;
-        call = new StepSpec.Call(id, handler, retryPolicy(target));
+        // Pin the Java contract separately so receipt names survive a compatible redeploy.
+        StringBuilder binding = new StringBuilder(protection == null ? "NONE" : protection.mode().name());
+        for (var parameter : target.getParameters()) {
+            binding.append('|').append(parameter.getType().getName());
+            var from = parameter.getAnnotation(FromStep.class);
+            if (from != null) binding.append('@').append(from.value().length()).append(':').append(from.value());
+        }
+        binding.append("->").append(resultType.getName());
+        call = new StepSpec.Call(id, handler, retryPolicy(target), null, binding.toString());
         method = AopUtils.selectInvocableMethod(target, bean.getClass());
         ReflectionUtils.makeAccessible(method);
 
@@ -110,4 +121,5 @@ final class MethodActivity implements Activity {
         Object result = ReflectionUtils.invokeMethod(method, bean, args);
         return resultType == void.class ? Map.of() : workflows.encode(result, resultType);
     }
+    
 }

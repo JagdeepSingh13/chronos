@@ -5,6 +5,9 @@ import dev.chronos.api.StartRequest;
 import dev.chronos.boot.annotation.Idempotent;
 import dev.chronos.boot.annotation.Retry;
 import dev.chronos.boot.annotation.Step;
+import dev.chronos.boot.annotation.Await;
+import dev.chronos.boot.annotation.Compensate;
+import org.springframework.boot.convert.DurationStyle;
 import dev.chronos.boot.annotation.Workflow;
 import dev.chronos.core.StepSpec;
 import dev.chronos.core.WorkflowDefinition;
@@ -22,11 +25,17 @@ import tools.jackson.databind.json.JsonMapper;
 
 /** Translate each Spring workflow once, at startup. The engine sees ordinary plans and activities. */
 public final class AnnotatedWorkflows implements WorkflowCodec {
-    private record Input(WorkflowKey key, Class<?> type) {}
 
+    private record Input(
+        WorkflowKey key, 
+        Class<?> type
+    ) {}
     private final Map<Class<?>, Input> inputs = new HashMap<>();
+
     private final List<WorkflowDefinition> definitions = new ArrayList<>();
+
     private final List<Activity> activities = new ArrayList<>();
+
     private final JsonMapper json = JsonMapper.builder()
             .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
             .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
@@ -49,7 +58,14 @@ public final class AnnotatedWorkflows implements WorkflowCodec {
         var outputs = new HashMap<String, Class<?>>();
         Class<?> inputType = null;
 
-        for (var method : orderedSteps(type)) {
+        var corrections = new HashMap<String, Method>();
+        for (var method : orderedSteps(type, corrections)) {
+            var pause = method.getAnnotation(Await.class);
+            if (pause != null) {
+                var delay = DurationStyle.detectAndParse(pause.timeout());
+                steps.add(pause.signal().isEmpty() ? StepSpec.Wait.timer(pause.id(), delay)
+                        : new StepSpec.Wait(pause.id(), pause.signal(), delay, !pause.continueOnTimeout()));
+            }
             var activity = new MethodActivity(bean, method, key, outputs, this, receipts);
             if (inputType == null) inputType = method.getParameterTypes()[0];
             if (inputType != method.getParameterTypes()[0]) {
@@ -57,19 +73,36 @@ public final class AnnotatedWorkflows implements WorkflowCodec {
             }
             var call = activity.call();
             outputs.put(call.id(), method.getReturnType());
+            var undo = corrections.remove(call.id());
+            if (undo != null) {
+                var corrective = new MethodActivity(bean, undo, key, outputs, this, receipts);
+                if (undo.getParameterTypes()[0] != inputType)
+                    throw new IllegalArgumentException("Mismatched compensation input on " + undo);
+                call = new StepSpec.Call(call.id(), call.handler(), call.retry(), corrective.call(), call.binding());
+                activities.add(corrective);
+            }
             steps.add(call);
             activities.add(activity);
         }
+        if (!corrections.isEmpty()) throw new IllegalArgumentException("Unknown compensation targets " + corrections.keySet());
         definitions.add(new WorkflowDefinition(key, steps));
         inputs.put(type, new Input(key, inputType));
     }
 
-    private List<Method> orderedSteps(Class<?> type) {
+    private List<Method> orderedSteps(Class<?> type, Map<String, Method> corrections) {
         var ordered = new TreeMap<Integer, Method>();
         for (var method : ReflectionUtils.getUniqueDeclaredMethods(type)) {
             if (method.isBridge() || method.isSynthetic()) continue;
             var step = method.getAnnotation(Step.class);
+            var undo = method.getAnnotation(Compensate.class);
+            if (undo != null) {
+                if (step != null || method.isAnnotationPresent(Await.class)
+                        || corrections.putIfAbsent(undo.value(), method) != null)
+                    throw new IllegalArgumentException("Invalid or duplicate compensation on " + method);
+                continue;
+            }
             if (step == null) {
+                if (method.isAnnotationPresent(Await.class)) throw new IllegalArgumentException("@Await requires @Step on " + method);
                 if (method.isAnnotationPresent(Idempotent.class)) {
                     throw new IllegalArgumentException("@Idempotent requires @Step on " + method);
                 }
@@ -112,4 +145,5 @@ public final class AnnotatedWorkflows implements WorkflowCodec {
         if (encoded == null) throw new IllegalArgumentException("Expected an annotated workflow payload");
         return Objects.requireNonNull(json.readValue(encoded, type));
     }
+    
 }

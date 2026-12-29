@@ -1,5 +1,5 @@
 package dev.chronos.core;
 
 public enum WorkflowStatus {
-    ACTIVE, WAITING, COMPLETED, FAILED, REVIEW
+    ACTIVE, WAITING, CANCELLING, COMPENSATING, CANCELLED, COMPLETED, FAILED, REVIEW
 }

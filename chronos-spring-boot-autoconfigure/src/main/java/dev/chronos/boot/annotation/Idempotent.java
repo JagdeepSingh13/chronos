@@ -6,6 +6,7 @@ import java.lang.annotation.*;
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)
 public @interface Idempotent {
+
     Mode mode() default Mode.JDBC;
 
     enum Mode {
@@ -14,4 +15,5 @@ public @interface Idempotent {
         /** Forward ActivityContext.operationId() to a receiver that deduplicates concurrent requests. */
         EXTERNAL
     }
+    
 }

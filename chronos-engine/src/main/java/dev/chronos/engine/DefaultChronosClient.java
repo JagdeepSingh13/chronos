@@ -9,23 +9,29 @@ import java.util.function.BooleanSupplier;
 
 /** A tick runs one activity on the caller's thread. */
 public final class DefaultChronosClient implements ChronosClient {
+
     private final WorkflowStore store;
     private final WorkflowRegistry registry;
     private final Map<String, Activity> handlers;
     private final Set<WorkflowKey> supported;
     private final WorkflowCodec codec;
 
-    public DefaultChronosClient(WorkflowStore store, WorkflowRegistry registry, List<Activity> activities,
-                                WorkflowCodec codec) {
+    public DefaultChronosClient(
+        WorkflowStore store, 
+        WorkflowRegistry registry, 
+        List<Activity> activities,
+        WorkflowCodec codec
+    ) {
         this.codec = codec;
         this.store = store;
         this.registry = registry;
+
         var index = new HashMap<String, Activity>();
         for (var activity : activities) {
             String name = activity.name();
-            if (name.isBlank() || index.putIfAbsent(name, activity) != null) {
+
+            if (name.isBlank() || index.putIfAbsent(name, activity) != null)
                 throw new IllegalArgumentException("Invalid or duplicate handler: " + name);
-            }
         }
         handlers = Map.copyOf(index);
         supported = registry.runnableKeys(handlers.keySet());
@@ -40,6 +46,21 @@ public final class DefaultChronosClient implements ChronosClient {
     @Override
     public UUID start(Class<?> workflow, String businessKey, Object input) {
         return start(codec.request(workflow, businessKey, input));
+    }
+
+    @Override
+    public void signal(UUID id, String signal, String deliveryId, Map<String, String> payload) {
+        store.signal(id, signal, deliveryId, Map.copyOf(payload));
+    }
+
+    @Override
+    public void cancel(UUID id, String requestId) {
+        store.cancel(id, requestId);
+    }
+
+    @Override
+    public void resolve(UUID id, ReviewDecision decision) {
+        store.resolve(id, decision);
     }
 
     @Override
@@ -71,10 +92,14 @@ public final class DefaultChronosClient implements ChronosClient {
     }
 
     RunView execute(WorkflowStore.Invocation task, BooleanSupplier aborted) {
-        if (aborted.getAsBoolean()) throw new CancellationException();
+        if (aborted.getAsBoolean()) 
+            throw new CancellationException();
+
         var outcome = invoke(handlers.get(task.handler()), task.context());
         // A handler can swallow interruption. Never start a new write after forced shutdown.
-        if (aborted.getAsBoolean()) throw new CancellationException();
+        if (aborted.getAsBoolean()) 
+            throw new CancellationException();
+
         var updated = store.finish(task, outcome);
         return view(updated);
     }
@@ -101,10 +126,14 @@ public final class DefaultChronosClient implements ChronosClient {
 
     private RunView view(WorkflowRun run) {
         var plan = run.definition();
-        Optional<String> step = run.isComplete() ? Optional.empty()
-                : Optional.of(plan.steps().get(run.nextIndex()).id());
-        return new RunView(UUID.fromString(run.id()), plan.key(), run.status(), run.nextIndex(),
-                run.revision(), step, run.failureReason());
+        Optional<String> step = run.isComplete() || run.status() == WorkflowStatus.CANCELLED ? Optional.empty()
+                : Optional.of(run.nextStep().orElseGet(() -> plan.steps().get(run.nextIndex()).id()));
+
+        return new RunView(
+            UUID.fromString(run.id()), 
+            plan.key(), run.status(), run.nextIndex(),
+            run.revision(), step, run.failureReason()
+        );
     }
 
     @Override
