@@ -1,7 +1,7 @@
 package dev.chronos;
 
 import dev.chronos.api.*;
-import dev.chronos.boot.ChronosWorker;
+import dev.chronos.boot.worker.ChronosWorker;
 import dev.chronos.core.*;
 import dev.chronos.jdbc.ChronosSchema;
 import dev.chronos.engine.store.WorkflowStore;

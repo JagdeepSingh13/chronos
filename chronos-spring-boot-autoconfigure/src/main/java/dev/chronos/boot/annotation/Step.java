@@ -1,4 +1,4 @@
-package dev.chronos.boot;
+package dev.chronos.boot.annotation;
 
 import java.lang.annotation.*;
 

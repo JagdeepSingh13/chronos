@@ -1,4 +1,4 @@
-package dev.chronos.boot;
+package dev.chronos.boot.worker;
 
 import dev.chronos.engine.DefaultChronosClient;
 import dev.chronos.engine.TaskWorker;
@@ -11,7 +11,7 @@ public final class ChronosWorker implements SmartLifecycle {
     private volatile boolean running;
     private TaskWorker worker;
 
-    ChronosWorker(DefaultChronosClient client, WorkerProperties settings) {
+    public ChronosWorker(DefaultChronosClient client, WorkerProperties settings) {
         this.client = client;
         this.settings = settings;
     }
@@ -30,7 +30,7 @@ public final class ChronosWorker implements SmartLifecycle {
     @Override
     public synchronized void stop() {
         if (!running) return;
-        
+
         running = false;
         worker.shutdown(settings.shutdownGrace());
     }

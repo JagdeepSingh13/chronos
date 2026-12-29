@@ -2,27 +2,38 @@ package dev.chronos.boot;
 
 import dev.chronos.api.Activity;
 import dev.chronos.api.ChronosClient;
+import dev.chronos.boot.worker.ChronosWorker;
+import dev.chronos.boot.worker.WorkerProperties;
+import dev.chronos.boot.workflow.AnnotatedWorkflows;
 import dev.chronos.core.WorkflowDefinition;
 import dev.chronos.core.WorkflowRegistry;
 import dev.chronos.engine.DefaultChronosClient;
 import dev.chronos.engine.store.WorkflowStore;
-import dev.chronos.jdbc.JdbcWorkflowStore;
 import dev.chronos.jdbc.ChronosSchema;
+import dev.chronos.jdbc.JdbcIdempotency;
+import dev.chronos.jdbc.JdbcWorkflowStore;
 import java.util.ArrayList;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.*;
-import org.springframework.context.annotation.Bean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
 
 @AutoConfiguration(afterName = "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration")
 @EnableConfigurationProperties(WorkerProperties.class)
 public class ChronosAutoConfiguration {
     @Bean
-    AnnotatedWorkflows annotatedWorkflows(ListableBeanFactory beans) {
-        return new AnnotatedWorkflows(beans);
+    @ConditionalOnSingleCandidate(DataSource.class)
+    @ConditionalOnMissingBean
+    JdbcIdempotency jdbcIdempotency(DataSource source) {
+        return new JdbcIdempotency(source);
+    }
+
+    @Bean
+    AnnotatedWorkflows annotatedWorkflows(ListableBeanFactory beans, ObjectProvider<JdbcIdempotency> receipts) {
+        return new AnnotatedWorkflows(beans, receipts.getIfAvailable());
     }
 
     @Bean

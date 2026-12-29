@@ -1,6 +1,12 @@
-package dev.chronos.boot;
+package dev.chronos.boot.workflow;
 
 import dev.chronos.api.*;
+import dev.chronos.boot.annotation.EnableChronos;
+import dev.chronos.boot.annotation.FromStep;
+import dev.chronos.boot.annotation.Idempotent;
+import dev.chronos.boot.annotation.Retry;
+import dev.chronos.boot.annotation.Step;
+import dev.chronos.boot.annotation.Workflow;
 import dev.chronos.core.*;
 import java.time.Duration;
 import java.util.*;
@@ -20,7 +26,7 @@ class WorkflowDiscoveryTest {
     @Workflow(name = "text", version = 2)
     static class Text {
         @Step(order = 2)
-        @Retry(maxAttempts = 3, delay = "5s", maxDelay = "20s", idempotent = true)
+        @Retry(maxAttempts = 3, delay = "5s", maxDelay = "20s")
         public void save(String input, @FromStep("upper") String text) {
             if (input.equals("busy")) throw new RetryableStepException("private detail");
             if (input.equals("unknown")) throw new IllegalStateException("unexpected");
@@ -40,7 +46,7 @@ class WorkflowDiscoveryTest {
             var plan = registry.find(new WorkflowKey("text", 2)).orElseThrow();
             assertThat(plan.steps()).extracting(StepSpec::id).containsExactly("upper", "save");
             assertThat(((StepSpec.Call) plan.steps().getLast()).retry())
-                    .isEqualTo(new RetryPolicy(3, Duration.ofSeconds(5), Duration.ofSeconds(20), true));
+                    .isEqualTo(new RetryPolicy(3, Duration.ofSeconds(5), Duration.ofSeconds(20), false));
             var workflows = app.getBean(AnnotatedWorkflows.class);
             var save = workflows.activities().getLast();
             var busy = (StepOutcome.Failure) save.execute(contextFor(workflows, "busy"));
@@ -103,8 +109,20 @@ class WorkflowDiscoveryTest {
         @Step(order = 1) public java.util.concurrent.CompletableFuture<String> a(String input) { return null; }
     }
 
+    @Workflow(name = "bad")
+    static class MissingDatabase {
+        @Step(order = 1) @Idempotent public void a(String input) {}
+    }
+
+    @Workflow(name = "bad")
+    static class MissingStep {
+        @Idempotent public void a(String input) {}
+    }
+
     @Test
     void invalidWorkflowsFailAtStartupWithTheOffendingMethod() {
+        rejects(MissingDatabase.class, "requires a DataSource");
+        rejects(MissingStep.class, "requires @Step");
         rejects(DuplicateOrder.class, "duplicate step order");
         rejects(DuplicateId.class, "Duplicate step id");
         rejects(BadReference.class, "earlier result");

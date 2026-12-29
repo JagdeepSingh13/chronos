@@ -1,24 +1,32 @@
-package dev.chronos.boot;
+package dev.chronos.boot.workflow;
 
-import dev.chronos.api.*;
-import dev.chronos.core.*;
+import dev.chronos.api.Activity;
+import dev.chronos.api.ActivityContext;
+import dev.chronos.api.RetryableStepException;
+import dev.chronos.boot.annotation.FromStep;
+import dev.chronos.boot.annotation.Idempotent;
+import dev.chronos.boot.annotation.Retry;
+import dev.chronos.boot.annotation.Step;
+import dev.chronos.core.RetryPolicy;
+import dev.chronos.core.StepOutcome;
+import dev.chronos.core.StepSpec;
+import dev.chronos.core.WorkflowKey;
+import dev.chronos.jdbc.JdbcIdempotency;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.lang.reflect.Parameter;
 import java.time.Duration;
-import java.util.*;
-import java.util.concurrent.Future;
-import java.util.concurrent.CompletionStage;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.boot.convert.DurationStyle;
-import org.springframework.core.ReactiveAdapterRegistry;
-import org.springframework.core.annotation.AnnotatedElementUtils;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.util.ReflectionUtils;
 
 /** Bind arguments once, then invoke the actual Spring bean for each attempt. */
 final class MethodActivity implements Activity {
+    private final JdbcIdempotency receipts;
+    private final Idempotent protection;
     private final Object bean;
     private final Method method;
     private final StepSpec.Call call;
@@ -27,10 +35,12 @@ final class MethodActivity implements Activity {
     private final List<Function<ActivityContext, Object>> arguments = new ArrayList<>();
 
     MethodActivity(Object bean, Method target, WorkflowKey key, Map<String, Class<?>> outputs,
-                   AnnotatedWorkflows workflows) {
+                   AnnotatedWorkflows workflows, JdbcIdempotency receipts) {
+        this.receipts = receipts;
+        protection = target.getAnnotation(Idempotent.class);
         this.bean = bean;
         this.workflows = workflows;
-        validate(target);
+        StepValidator.validate(bean, target, protection, receipts);
         resultType = target.getReturnType();
         var step = target.getAnnotation(Step.class);
         String id = step.id().isEmpty() ? target.getName() : step.id();
@@ -49,31 +59,6 @@ final class MethodActivity implements Activity {
         }
     }
 
-    private void validate(Method target) {
-        int modifiers = target.getModifiers();
-        if (!Modifier.isPublic(modifiers) || Modifier.isStatic(modifiers) ||
-                (Modifier.isFinal(modifiers) && AopUtils.isCglibProxy(bean))) {
-            throw new IllegalArgumentException("Expected a public, invocable instance method: " + target);
-        }
-        if (target.getParameterCount() == 0 || target.getParameters()[0].isAnnotationPresent(FromStep.class)
-                || !concrete(target.getParameterTypes()[0]) || target.getParameterTypes()[0] == ActivityContext.class) {
-            throw new IllegalArgumentException("First parameter must be a concrete workflow input on " + target);
-        }
-        var result = target.getReturnType();
-        if (AnnotatedElementUtils.hasAnnotation(target, Async.class)
-                || AnnotatedElementUtils.hasAnnotation(AopUtils.getTargetClass(bean), Async.class)
-                || Future.class.isAssignableFrom(result) || CompletionStage.class.isAssignableFrom(result)
-                || ReactiveAdapterRegistry.getSharedInstance().getAdapter(result) != null
-                || (result != void.class && !concrete(result))) {
-            throw new IllegalArgumentException("Expected a synchronous concrete result or void on " + target);
-        }
-    }
-
-    private boolean concrete(Class<?> type) {
-        return !type.isPrimitive() && !Modifier.isAbstract(type.getModifiers())
-                && type != Object.class && type.getTypeParameters().length == 0;
-    }
-
     private Function<ActivityContext, Object> bind(Parameter parameter, Map<String, Class<?>> outputs) {
         var from = parameter.getAnnotation(FromStep.class);
         if (from == null && parameter.getType() == ActivityContext.class) return ctx -> ctx;
@@ -85,11 +70,11 @@ final class MethodActivity implements Activity {
 
     private RetryPolicy retryPolicy(Method target) {
         var retry = target.getAnnotation(Retry.class);
-        if (retry == null) return RetryPolicy.ONCE;
+        if (retry == null) return new RetryPolicy(1, Duration.ZERO, Duration.ZERO, protection != null);
         try {
             Duration delay = DurationStyle.detectAndParse(retry.delay());
             Duration cap = retry.maxDelay().isEmpty() ? delay : DurationStyle.detectAndParse(retry.maxDelay());
-            return new RetryPolicy(retry.maxAttempts(), delay, cap, retry.idempotent());
+            return new RetryPolicy(retry.maxAttempts(), delay, cap, protection != null);
         } catch (RuntimeException ex) {
             throw new IllegalArgumentException("Invalid @Retry on " + target, ex);
         }
@@ -102,14 +87,27 @@ final class MethodActivity implements Activity {
 
     @Override
     public StepOutcome execute(ActivityContext context) {
-        Object[] args = arguments.stream().map(argument -> argument.apply(context)).toArray();
-        Object result;
         try {
-            result = ReflectionUtils.invokeMethod(method, bean, args);
+            return new StepOutcome.Success(call.id(), executeOnce(context));
         } catch (RetryableStepException ex) {
+            // Catch outside the receipt transaction so a retry rolls back any partial writes.
             return new StepOutcome.Failure(call.id(), "Step requested retry", StepOutcome.Kind.TRANSIENT);
         }
-        if (resultType == void.class) return new StepOutcome.Success(call.id());
-        return new StepOutcome.Success(call.id(), workflows.encode(result, resultType));
+    }
+
+    private Map<String, String> executeOnce(ActivityContext context) {
+        if (protection == null) return invoke(context);
+
+        // The task UUID identifies one immutable run step. Attempts and lease generations change.
+        return switch (protection.mode()) {
+            case JDBC -> receipts.once(context.operationId(), name(), context.input(), db -> invoke(context));
+            case EXTERNAL -> receipts.external(context.operationId(), name(), context.input(), () -> invoke(context));
+        };
+    }
+
+    private Map<String, String> invoke(ActivityContext context) {
+        Object[] args = arguments.stream().map(argument -> argument.apply(context)).toArray();
+        Object result = ReflectionUtils.invokeMethod(method, bean, args);
+        return resultType == void.class ? Map.of() : workflows.encode(result, resultType);
     }
 }

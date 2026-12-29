@@ -1,8 +1,8 @@
 package dev.chronos;
 
 import dev.chronos.api.ChronosClient;
-import dev.chronos.boot.EnableChronos;
-import dev.chronos.boot.ChronosWorker;
+import dev.chronos.boot.annotation.EnableChronos;
+import dev.chronos.boot.worker.ChronosWorker;
 import dev.chronos.core.WorkflowStatus;
 import dev.chronos.jdbc.ChronosSchema;
 import dev.chronos.orders.OrderWorkflow;

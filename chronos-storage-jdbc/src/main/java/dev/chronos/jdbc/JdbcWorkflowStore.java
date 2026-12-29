@@ -338,7 +338,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         return json.writeValueAsString(values);
     }
 
-    private boolean tooLarge(String payload) {
+    static boolean tooLarge(String payload) {
         return payload.getBytes(StandardCharsets.UTF_8).length > 65536;
     }
 

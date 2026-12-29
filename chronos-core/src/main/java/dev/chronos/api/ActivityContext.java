@@ -6,8 +6,14 @@ import java.util.Objects;
 import java.util.UUID;
 
 /** operationId stays fixed across attempts of one task. */
-public record ActivityContext(UUID runId, String stepId, UUID operationId, int attempt,
-                              Map<String, String> input, Map<String, Map<String, String>> outputs) {
+public record ActivityContext(
+    UUID runId, 
+    String stepId, 
+    UUID operationId, 
+    int attempt,
+    Map<String, String> input, 
+    Map<String, Map<String, String>> outputs
+) {
 
     public ActivityContext {
         Objects.requireNonNull(runId);

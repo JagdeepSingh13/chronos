@@ -16,11 +16,12 @@ case "${1:-}" in
     method=trace
     case "$scenario" in
       queue) method=queue ;;
+      idempotency) test_class=AutomaticIdempotencyTest; method=restart ;;
       recovery) test_class=RecoveryTest; method=crash ;;
       worker) test_class=WorkerTest; method=worker ;;
       annotations) test_class=AnnotatedWorkflowTest; method=annotations ;;
       hello|retry|reject|throw) ;;
-      *) echo "Choose hello, retry, reject, throw, queue, worker, recovery or annotations"; exit 2 ;;
+      *) echo "Choose hello, retry, reject, throw, queue, worker, recovery, idempotency or annotations"; exit 2 ;;
     esac
     docker compose up -d --wait postgres
     log=$(mktemp)
@@ -31,5 +32,5 @@ case "${1:-}" in
     sed -n '/^Run /,$p' "$log" | grep -v ' INFO ' ;;
   verify) docker compose up -d --wait postgres
           mvn -Dchronos.integration=true verify ;;
-  *) echo "Usage: ./db up | stop | sql -c 'SELECT 1' | verify | trace [hello|retry|reject|throw|queue|worker|recovery|annotations]"; exit 2 ;;
+  *) echo "Usage: ./db up | stop | sql -c 'SELECT 1' | verify | trace [hello|retry|reject|throw|queue|worker|recovery|idempotency|annotations]"; exit 2 ;;
 esac

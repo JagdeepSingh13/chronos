@@ -46,9 +46,9 @@ Configure the application's PostgreSQL `DataSource`. In manual mode, before the 
 Put this class in a package your application scans. This simplified version uses a fixed price and succeeds on the first attempt. In an application you can inject your existing pricing service through the constructor.
 
 ```java
-import dev.chronos.boot.FromStep;
-import dev.chronos.boot.Step;
-import dev.chronos.boot.Workflow;
+import dev.chronos.boot.annotation.FromStep;
+import dev.chronos.boot.annotation.Step;
+import dev.chronos.boot.annotation.Workflow;
 
 @Workflow(name = "receipts", version = 1)
 public class ReceiptWorkflow {
@@ -105,12 +105,31 @@ With the worker enabled, `start` saves the run and the worker executes the steps
 
 - A step can throw `RetryableStepException` when another attempt is safe. `@Retry(maxAttempts = 3, delay = "5s")` allows up to three attempts in total. The worker picks up the retry when due. In manual mode a later tick does that job.
 - An unexpected runtime exception puts the run in `REVIEW`. An external operation may already have succeeded. Use a stable operation ID with receivers that support deduplication.
-- Committed progress survives restarts. A crash during a step can leave its task leased. Automatic recovery of expired leases and resuming waits are still [planned](docs/ROADMAP.md).
+- After a crash, the next poll can recover an expired lease. Only explicitly idempotent tasks with attempts left can replay. Other expired tasks enter `REVIEW`. [Chapter 8](docs/CHAPTER-08.md) shows how to make a PostgreSQL write repeatable.
+
+## Protect a step from duplicate writes
+
+```java
+@Step(order = 1)
+@Retry(maxAttempts = 3)
+@Idempotent
+public void credit(Credit input) {
+    wallets.credit(input.walletId(), input.amount());
+}
+```
+
+Use Spring JDBC on the same DataSource. Chronos commits the wallet change and receipt together. If the worker crashes before finishing the task, the next eligible attempt returns the stored result.
+
+For remote calls use `@Idempotent(mode = Idempotent.Mode.EXTERNAL)` and forward `context.operationId()` to a provider that deduplicates requests. [Chapter 8.5](docs/CHAPTER-08-5.md) covers both modes and migration from the removed `@Retry` flag.
+
+**Upgrade** · Apply Flyway V2 before using this version. Existing tasks retain the conservative default of no crash replay.
 
 ## Explore the project
 
 | Command | What you can check |
 |---|---|
+| `./db trace idempotency` | Restart Spring after a wallet credit and verify a single ₹500 write. |
+| `./db trace recovery` | A child JVM dies after issuing a receipt. Attempt two returns that same receipt. |
 | `./db trace worker` | Two slots, a queued third run, lease renewal, shutdown and restart. |
 | `./db trace retry` | A failed attempt leaves the workflow on the same step. |
 | `./db trace queue` | A second run proceeds while the first is locked. |

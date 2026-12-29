@@ -1,9 +1,16 @@
-package dev.chronos.boot;
+package dev.chronos.boot.workflow;
 
 import dev.chronos.api.Activity;
 import dev.chronos.api.StartRequest;
-import dev.chronos.core.*;
+import dev.chronos.boot.annotation.Idempotent;
+import dev.chronos.boot.annotation.Retry;
+import dev.chronos.boot.annotation.Step;
+import dev.chronos.boot.annotation.Workflow;
+import dev.chronos.core.StepSpec;
+import dev.chronos.core.WorkflowDefinition;
+import dev.chronos.core.WorkflowKey;
 import dev.chronos.engine.WorkflowCodec;
+import dev.chronos.jdbc.JdbcIdempotency;
 import java.lang.reflect.Method;
 import java.util.*;
 import org.springframework.aop.support.AopUtils;
@@ -14,7 +21,7 @@ import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Translate each Spring workflow once, at startup. The engine sees ordinary plans and activities. */
-final class AnnotatedWorkflows implements WorkflowCodec {
+public final class AnnotatedWorkflows implements WorkflowCodec {
     private record Input(WorkflowKey key, Class<?> type) {}
 
     private final Map<Class<?>, Input> inputs = new HashMap<>();
@@ -26,7 +33,10 @@ final class AnnotatedWorkflows implements WorkflowCodec {
             .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
             .build();
 
-    AnnotatedWorkflows(ListableBeanFactory beans) {
+    private final JdbcIdempotency receipts;
+
+    public AnnotatedWorkflows(ListableBeanFactory beans, JdbcIdempotency receipts) {
+        this.receipts = receipts;
         for (String name : beans.getBeanNamesForAnnotation(Workflow.class)) {
             register(beans.getBean(name), beans.findAnnotationOnBean(name, Workflow.class));
         }
@@ -40,7 +50,7 @@ final class AnnotatedWorkflows implements WorkflowCodec {
         Class<?> inputType = null;
 
         for (var method : orderedSteps(type)) {
-            var activity = new MethodActivity(bean, method, key, outputs, this);
+            var activity = new MethodActivity(bean, method, key, outputs, this, receipts);
             if (inputType == null) inputType = method.getParameterTypes()[0];
             if (inputType != method.getParameterTypes()[0]) {
                 throw new IllegalArgumentException(method + " must take " + inputType.getName() + " first");
@@ -60,6 +70,9 @@ final class AnnotatedWorkflows implements WorkflowCodec {
             if (method.isBridge() || method.isSynthetic()) continue;
             var step = method.getAnnotation(Step.class);
             if (step == null) {
+                if (method.isAnnotationPresent(Idempotent.class)) {
+                    throw new IllegalArgumentException("@Idempotent requires @Step on " + method);
+                }
                 if (method.isAnnotationPresent(Retry.class)) {
                     throw new IllegalArgumentException("@Retry requires @Step on " + method);
                 }
@@ -73,8 +86,8 @@ final class AnnotatedWorkflows implements WorkflowCodec {
         return List.copyOf(ordered.values());
     }
 
-    List<WorkflowDefinition> definitions() { return List.copyOf(definitions); }
-    List<Activity> activities() { return List.copyOf(activities); }
+    public List<WorkflowDefinition> definitions() { return List.copyOf(definitions); }
+    public List<Activity> activities() { return List.copyOf(activities); }
 
     @Override
     public StartRequest request(Class<?> workflow, String businessKey, Object input) {

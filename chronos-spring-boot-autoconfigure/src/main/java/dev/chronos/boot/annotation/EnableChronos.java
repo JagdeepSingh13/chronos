@@ -1,5 +1,6 @@
-package dev.chronos.boot;
+package dev.chronos.boot.annotation;
 
+import dev.chronos.boot.ChronosAutoConfiguration;
 import java.lang.annotation.*;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 
