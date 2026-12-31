@@ -3,7 +3,6 @@ package dev.chronos;
 import dev.chronos.api.*;
 import dev.chronos.core.*;
 import dev.chronos.engine.store.WorkflowStore;
-import dev.chronos.jdbc.ChronosSchema;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.*;
@@ -93,40 +92,40 @@ class EngineTest {
     @Test
     void executesSpringBeansAgainstPostgres() {
         host().run(app -> {
+            var driver = app.getBean(ManualDriver.class);
             assertThat(app).hasSingleBean(ChronosClient.class);
-            ChronosSchema.migrate(app.getBean(DataSource.class));
             var client = app.getBean(ChronosClient.class);
-            happyPath(client);
-            failurePaths(client);
-            rejectsDuplicateFinish(client, app.getBean(WorkflowStore.class));
+            happyPath(client, driver);
+            failurePaths(client, driver);
+            rejectsDuplicateFinish(client, driver, app.getBean(WorkflowStore.class));
         });
     }
 
-    private void happyPath(ChronosClient client) {
+    private void happyPath(ChronosClient client, ManualDriver driver) {
         var id = client.start(request("hello"));
-        assertThat(client.tick(id).orElseThrow().currentStep()).contains("B");
-        assertThat(client.tick(id).orElseThrow().status()).isEqualTo(WorkflowStatus.COMPLETED);
-        assertThat(client.tick(id)).isEmpty();
+        assertThat(driver.tick(id).orElseThrow().currentStep()).contains("B");
+        assertThat(driver.tick(id).orElseThrow().status()).isEqualTo(WorkflowStatus.COMPLETED);
+        assertThat(driver.tick(id)).isEmpty();
         assertThat(client.history(id, -1, 10)).extracting(ChronosClient.RunEvent::kind)
                 .containsExactly("WORKFLOW_STARTED", "TASK_CLAIMED", "STEP_SUCCEEDED",
                         "TASK_CLAIMED", "STEP_SUCCEEDED");
     }
 
-    private void failurePaths(ChronosClient client) {
+    private void failurePaths(ChronosClient client, ManualDriver driver) {
         var retry = client.start(request("retry"));
-        assertThat(client.tick(retry).orElseThrow().nextIndex()).isZero();
-        assertThat(client.tick(retry).orElseThrow().nextIndex()).isOne();
+        assertThat(driver.tick(retry).orElseThrow().nextIndex()).isZero();
+        assertThat(driver.tick(retry).orElseThrow().nextIndex()).isOne();
         var failed = client.start(request("reject"));
-        assertThat(client.tick(failed).orElseThrow().status()).isEqualTo(WorkflowStatus.FAILED);
+        assertThat(driver.tick(failed).orElseThrow().status()).isEqualTo(WorkflowStatus.FAILED);
         var uncertain = client.start(request("throw"));
-        assertThat(client.tick(uncertain).orElseThrow().status()).isEqualTo(WorkflowStatus.REVIEW);
+        assertThat(driver.tick(uncertain).orElseThrow().status()).isEqualTo(WorkflowStatus.REVIEW);
         assertThat(client.inspect(uncertain).orElseThrow().failureReason()).contains("Handler threw an exception");
     }
 
-    private void rejectsDuplicateFinish(ChronosClient client, WorkflowStore store) {
+    private void rejectsDuplicateFinish(ChronosClient client, ManualDriver driver, WorkflowStore store) {
         var reserved = client.start(request("hello"));
         var claim = store.reserve(reserved).orElseThrow();
-        assertThat(client.tick(reserved)).isEmpty();
+        assertThat(driver.tick(reserved)).isEmpty();
         var result = new StepOutcome.Success("A");
         store.finish(claim, result);
         assertThatThrownBy(() -> store.finish(claim, result)).isInstanceOf(IllegalStateException.class);
@@ -138,12 +137,12 @@ class EngineTest {
         var v2 = new WorkflowKey(key.name(), 2);
         var unavailable = new WorkflowDefinition(v2, List.of(new StepSpec.Call("A", "missing", RetryPolicy.ONCE)));
         host().withBean("v2", WorkflowDefinition.class, () -> unavailable).run(app -> {
-            ChronosSchema.migrate(app.getBean(DataSource.class));
+            var driver = app.getBean(ManualDriver.class);
             // Simulate a run submitted by a newer deployment that has the v2 handler.
             var newer = app.getBean(WorkflowStore.class).start(new StartRequest(v2, "newer", Map.of()));
             var client = app.getBean(ChronosClient.class);
             var local = client.start(request("local"));
-            assertThat(client.tickNext().orElseThrow().runId()).isEqualTo(local);
+            assertThat(driver.tickNext().orElseThrow().runId()).isEqualTo(local);
             assertThat(client.inspect(newer).orElseThrow().revision()).isZero();
         });
     }
@@ -151,41 +150,41 @@ class EngineTest {
     @Test
     void queue() {
         host().run(app -> {
+            var driver = app.getBean(ManualDriver.class);
             var source = app.getBean(DataSource.class);
-            ChronosSchema.migrate(source);
             var client = app.getBean(ChronosClient.class);
             var first = client.start(request("first"));
             var second = client.start(request("second"));
             if (System.getProperty("chronos.trace") != null) {
                 System.out.printf("Run 1 = %s%nRun 2 = %s%n", first, second);
             }
-            skipLockedRun(source, client, first, second);
+            skipLockedRun(source, driver, first, second);
             assertThat(client.inspect(first).orElseThrow().revision()).isZero();
-            assertThat(next(client, "Run 1 is free again", first).currentStep()).contains("B");
-            assertThat(next(client, "Run 2 has the older B", second).status()).isEqualTo(WorkflowStatus.COMPLETED);
-            assertThat(next(client, "Only Run 1 remains", first).status()).isEqualTo(WorkflowStatus.COMPLETED);
-            assertThat(client.tickNext()).isEmpty();
+            assertThat(next(driver, "Run 1 is free again", first).currentStep()).contains("B");
+            assertThat(next(driver, "Run 2 has the older B", second).status()).isEqualTo(WorkflowStatus.COMPLETED);
+            assertThat(next(driver, "Only Run 1 remains", first).status()).isEqualTo(WorkflowStatus.COMPLETED);
+            assertThat(driver.tickNext()).isEmpty();
             if (System.getProperty("chronos.trace") != null) System.out.println("Queue empty");
         });
     }
 
     // Keep a separate connection open so a blocked queue query would time out.
-    private void skipLockedRun(DataSource source, ChronosClient client, UUID first, UUID second) throws SQLException {
+    private void skipLockedRun(DataSource source, ManualDriver driver, UUID first, UUID second) throws SQLException {
         try (var connection = source.getConnection()) {
             connection.setAutoCommit(false);
             try (var lock = connection.prepareStatement("SELECT id FROM chronos.workflow_run WHERE id=? FOR UPDATE")) {
                 lock.setObject(1, first);
                 lock.executeQuery().close();
-                assertThat(next(client, "Run 1 is locked", second).currentStep()).contains("B");
+                assertThat(next(driver, "Run 1 is locked", second).currentStep()).contains("B");
             } finally {
                 connection.rollback();
             }
         }
     }
 
-    private ChronosClient.RunView next(ChronosClient client, String reason, UUID expected) {
-        if (System.getProperty("chronos.trace") != null) System.out.println("\nclient.tickNext()   " + reason);
-        var view = client.tickNext().orElseThrow();
+    private ChronosClient.RunView next(ManualDriver driver, String reason, UUID expected) {
+        if (System.getProperty("chronos.trace") != null) System.out.println("\ndriver.tickNext()   " + reason);
+        var view = driver.tickNext().orElseThrow();
         assertThat(view.runId()).isEqualTo(expected);
         if (System.getProperty("chronos.trace") != null) {
             System.out.printf("   %s   index=%d   status=%s%n", view.runId(), view.nextIndex(), view.status());
@@ -197,15 +196,15 @@ class EngineTest {
     @EnabledIfSystemProperty(named = "chronos.trace", matches = "hello|retry|reject|throw")
     void trace() {
         host().run(app -> {
-            ChronosSchema.migrate(app.getBean(DataSource.class));
+            var driver = app.getBean(ManualDriver.class);
             var client = app.getBean(ChronosClient.class);
             var input = System.getProperty("chronos.trace");
             var id = client.start(request(input));
             System.out.printf("Run %s   input=%s%n", id, input);
             long last = -1;
             for (int tick = 0; tick <= 3; tick++) {
-                if (tick > 0) System.out.printf("%nclient.tick #%d%n", tick);
-                var view = tick == 0 ? client.inspect(id) : client.tick(id);
+                if (tick > 0) System.out.printf("%ndriver.tick #%d%n", tick);
+                var view = tick == 0 ? client.inspect(id) : driver.tick(id);
                 if (view.isEmpty()) break;
                 var run = view.get();
 

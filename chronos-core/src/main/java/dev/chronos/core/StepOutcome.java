@@ -6,7 +6,7 @@ import java.util.Objects;
 public sealed interface StepOutcome {
     String step();
 
-    enum Kind { TRANSIENT, PERMANENT, UNCERTAIN }
+    enum Kind { TRANSIENT, PERMANENT, UNCERTAIN, RETRYABLE_UNKNOWN }
 
     record Success(String step, Map<String, String> output) implements StepOutcome {
         public Success {

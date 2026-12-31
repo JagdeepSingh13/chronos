@@ -1,5 +1,12 @@
 package dev.chronos.boot;
 
+import java.time.Duration;
+import dev.chronos.boot.worker.WorkerProperties;
+import dev.chronos.api.ChronosClient;
+import dev.chronos.engine.store.WorkflowStore;
+import dev.chronos.jdbc.JdbcWorkflowStore;
+import javax.sql.DataSource;
+import static org.mockito.Mockito.mock;
 import dev.chronos.core.WorkflowDefinition;
 import dev.chronos.core.WorkflowRegistry;
 import dev.chronos.core.WorkflowKey;
@@ -42,9 +49,20 @@ class ChronosAutoConfigurationTest {
     void validatesWorkerSettingsBeforeStartingThreads() {
         context.withPropertyValues("chronos.worker.concurrency=0").run(app ->
                 assertThat(app.getStartupFailure()).hasRootCauseMessage("Worker concurrency must be positive"));
-        context.withPropertyValues("chronos.worker.lease-duration=5s", "chronos.worker.heartbeat-interval=4s")
+        context.withPropertyValues("chronos.worker.lease-duration=2ms")
                 .run(app -> assertThat(app.getStartupFailure()).hasRootCauseMessage(
-                        "Heartbeat must be at least 1 ms and at most half the lease duration"));
+                        "Lease duration must be at least 3 ms"));
+        context.withPropertyValues("chronos.worker.lease-duration=9s").run(app ->
+                assertThat(app.getBean(WorkerProperties.class).heartbeatInterval()).isEqualTo(Duration.ofSeconds(3)));
+    }
+
+    @Test
+    void rejectsRemovedSettingsInsteadOfSilentlyChangingSchemaOwnership() {
+        for (String setting : List.of("chronos.schema.mode=validate", "chronos.worker.migrate=false",
+                "chronos.worker.heartbeat-interval=1s", "chronos.worker.shutdown-grace=5s")) {
+            context.withPropertyValues(setting).run(app ->
+                    assertThat(app.getStartupFailure()).hasStackTraceContaining("left unbound"));
+        }
     }
 
     @Test
@@ -66,5 +84,31 @@ class ChronosAutoConfigurationTest {
             assertThat(app).hasSingleBean(WorkflowRegistry.class);
             assertThat(app.getBean(WorkflowRegistry.class)).isSameAs(custom);
         });
+    }
+
+    @Test
+    void enabledWorkerRequiresAnUnambiguousStoreAndExecutionPath() {
+        var worker = context.withPropertyValues("chronos.worker.enabled=true");
+        worker.run(app -> assertThat(app.getStartupFailure()).hasStackTraceContaining("requires one DefaultChronosClient"));
+        worker.withBean("one", DataSource.class, () -> mock(DataSource.class))
+                .withBean("two", DataSource.class, () -> mock(DataSource.class))
+                .run(app -> assertThat(app.getStartupFailure()).hasStackTraceContaining("@Primary DataSource"));
+        worker.withBean(ChronosClient.class, () -> mock(ChronosClient.class))
+                .run(app -> assertThat(app.getStartupFailure()).hasStackTraceContaining("custom ChronosClient"));
+    }
+
+    @Test
+    void customStoreAndClientSkipDefaultJdbcSetup() {
+        var sources = context.withBean("one", DataSource.class, () -> mock(DataSource.class),
+                        definition -> definition.setPrimary(true))
+                .withBean("two", DataSource.class, () -> mock(DataSource.class));
+        var store = mock(WorkflowStore.class);
+        var client = mock(ChronosClient.class);
+        sources.withBean(WorkflowStore.class, () -> store).withBean(ChronosClient.class, () -> client)
+                .run(app -> {
+                    assertThat(app).doesNotHaveBean(JdbcWorkflowStore.class);
+                    assertThat(app.getBean(WorkflowStore.class)).isSameAs(store);
+                    assertThat(app.getBean(ChronosClient.class)).isSameAs(client);
+                });
     }
 }

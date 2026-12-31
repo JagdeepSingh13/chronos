@@ -2,10 +2,8 @@ package dev.chronos;
 
 import dev.chronos.api.*;
 import dev.chronos.boot.annotation.*;
-import dev.chronos.jdbc.ChronosSchema;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
-import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -54,33 +52,34 @@ class LongWorkflowTest {
         var run = new AtomicReference<UUID>();
         var orders = host.withBean(Order.class);
         orders.run(app -> {
-            ChronosSchema.migrate(app.getBean(DataSource.class));
+            var driver = app.getBean(ManualDriver.class);
             var client = app.getBean(ChronosClient.class);
-            var id = client.start(Order.class, "O42");
+            var id = client.startFresh(Order.class, "O42");
             run.set(id);
-            assertThat(client.tick(id).orElseThrow().status()).isEqualTo(WAITING);
-            assertThat(client.tick(id)).isEmpty();
+            assertThat(driver.tick(id).orElseThrow().status()).isEqualTo(WAITING);
+            assertThat(driver.tick(id)).isEmpty();
             trace("Run " + id + "   reserve succeeded   WAITING for approval");
         });
         orders.run(app -> {
+            var driver = app.getBean(ManualDriver.class);
             var client = app.getBean(ChronosClient.class);
             var id = run.get();
             assertThat(client.inspect(id).orElseThrow().currentStep()).contains("approval");
-            client.signal(id, "approved", "delivery-1", Map.of("by", "Alice"));
-            client.signal(id, "approved", "delivery-1", Map.of("by", "Alice"));
-            assertThat(client.tick(id).orElseThrow().status()).isEqualTo(COMPLETED);
+            client.deliver(id, "approved", "delivery-1", Map.of("by", "Alice"));
+            client.deliver(id, "approved", "delivery-1", Map.of("by", "Alice"));
+            assertThat(driver.tick(id).orElseThrow().status()).isEqualTo(COMPLETED);
             assertThat(client.output(id, "ship", String.class)).contains("Alice");
             assertThat(client.history(id, -1, 20)).extracting(ChronosClient.RunEvent::kind)
                     .containsExactly("WORKFLOW_STARTED", "TASK_CLAIMED", "STEP_SUCCEEDED",
                             "SIGNAL_CONSUMED", "TASK_CLAIMED", "STEP_SUCCEEDED");
             trace("Restart   same approval delivered twice   ship ran once   COMPLETED");
 
-            var cancelled = client.start(Order.class, "O43");
-            client.tick(cancelled);
+            var cancelled = client.startFresh(Order.class, "O43");
+            driver.tick(cancelled);
             client.cancel(cancelled, "cancel-43");
-            client.signal(cancelled, "approved", "late", Map.of());
+            client.deliver(cancelled, "approved", "late", Map.of());
             assertThat(client.inspect(cancelled).orElseThrow().currentStep()).contains("release");
-            assertThat(client.tick(cancelled).orElseThrow().status()).isEqualTo(CANCELLED);
+            assertThat(driver.tick(cancelled).orElseThrow().status()).isEqualTo(CANCELLED);
             assertThat(app.getBean(Order.class).released).containsExactly("hold-O43");
             trace("Second run   cancelled while waiting   release(hold-O43)   CANCELLED");
         });
@@ -98,7 +97,7 @@ class LongWorkflowTest {
         host.withBean(Reminder.class).withPropertyValues("chronos.worker.enabled=true",
                 "chronos.worker.poll-interval=30ms").run(app -> {
             var client = app.getBean(ChronosClient.class);
-            var id = client.start(Reminder.class, "due");
+            var id = client.startFresh(Reminder.class, "due");
             await().untilAsserted(() -> assertThat(client.output(id, "remind", String.class)).contains("due"));
             assertThat(client.history(id, -1, 10)).extracting(ChronosClient.RunEvent::kind)
                     .containsExactly("WORKFLOW_STARTED", "TIMER_FIRED", "TASK_CLAIMED", "STEP_SUCCEEDED");

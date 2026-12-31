@@ -11,33 +11,24 @@ import java.util.UUID;
 /** Workflow operations. The optional worker also consumes tasks from this queue. */
 public interface ChronosClient {
 
-    /** Persist the run and first task. A matching duplicate request returns the same ID. */
+    /** Join a compatible host JDBC transaction. The returned ID is provisional until commit. */
     UUID start(StartRequest request);
 
     /** Reuse a stable business key when the same submission may be delivered twice. */
     UUID start(Class<?> workflow, String businessKey, Object input);
 
     /** Each call creates a distinct run. */
-    default UUID start(Class<?> workflow, Object input) {
+    default UUID startFresh(Class<?> workflow, Object input) {
         return start(workflow, UUID.randomUUID().toString(), input);
     }
 
     /** A delivery ID identifies one immutable request within this run. */
-    void signal(UUID runId, String signal, String deliveryId, Map<String, String> payload);
+    SignalDisposition deliver(UUID runId, String signal, String deliveryId, Map<String, String> payload);
 
     void cancel(UUID runId, String requestId);
 
-    /** Host must authorize the operator. Stale decisions are rejected. */
-    void resolve(UUID runId, ReviewDecision decision);
-
     /** Read a successful annotated step's persisted return value, if present. */
     <T> Optional<T> output(UUID runId, String stepId, Class<T> type);
-
-    /** Execute at most one due step. Empty when no task is ready. */
-    Optional<RunView> tick(UUID runId);
-
-    /** Execute one due step from any supported run. Empty if none can be claimed now. */
-    Optional<RunView> tickNext();
 
     Optional<RunView> inspect(UUID runId);
 
@@ -51,5 +42,4 @@ public interface ChronosClient {
                     Map<String, String> detail) {
         public RunEvent { detail = Map.copyOf(detail); }
     }
-    
 }

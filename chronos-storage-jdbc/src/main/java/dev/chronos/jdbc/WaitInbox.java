@@ -1,5 +1,6 @@
 package dev.chronos.jdbc;
 
+import dev.chronos.api.SignalDisposition;
 import dev.chronos.core.StepSpec;
 import dev.chronos.core.WorkflowRun;
 import dev.chronos.core.WorkflowStatus;
@@ -14,11 +15,12 @@ final class WaitInbox {
 
     WaitInbox(JdbcTemplate db) { this.db = db; }
 
-    void accept(UUID id, WorkflowRun run, String key, String delivery, String payload) {
+    boolean accept(UUID id, WorkflowRun run, String key, String delivery, String payload) {
         if (key.isBlank() || delivery.isBlank()) 
                 throw new IllegalArgumentException("Missing signal or delivery ID");
         
-        boolean pending = (run.status() == WorkflowStatus.ACTIVE || run.status() == WorkflowStatus.WAITING)
+        boolean pending = (run.status() == WorkflowStatus.ACTIVE || run.status() == WorkflowStatus.WAITING
+                || (run.status() == WorkflowStatus.REVIEW && run.terminalTarget() == null))
                 && run.definition().steps().stream().skip(run.nextIndex())
                 .anyMatch(step -> step instanceof StepSpec.Wait wait && key.equals(wait.signal()));
 
@@ -34,6 +36,13 @@ final class WaitInbox {
         ) {
             throw new IllegalArgumentException("Conflicting signal delivery");
         }
+        return inserted == 1;
+    }
+
+    SignalDisposition disposition(UUID id, String delivery) {
+        return db.queryForObject("""
+                SELECT disposition FROM chronos.run_signal WHERE run_id=? AND delivery_id=?
+                """, (rs, n) -> SignalDisposition.valueOf(rs.getString(1)), id, delivery);
     }
 
     void open(UUID id, int index, StepSpec.Wait wait) {

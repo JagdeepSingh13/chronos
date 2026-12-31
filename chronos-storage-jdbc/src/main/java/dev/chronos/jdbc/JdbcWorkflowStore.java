@@ -2,7 +2,10 @@ package dev.chronos.jdbc;
 
 import dev.chronos.api.ChronosClient.RunEvent;
 import dev.chronos.api.StartRequest;
+import dev.chronos.api.SignalDisposition;
 import dev.chronos.api.ReviewDecision;
+import dev.chronos.api.WorkflowOperator.BlockedTask;
+import dev.chronos.api.WorkflowOperator.Direction;
 import dev.chronos.api.ActivityContext;
 import dev.chronos.core.*;
 import dev.chronos.engine.store.WorkflowStore;
@@ -22,11 +25,11 @@ import tools.jackson.databind.json.JsonMapper;
 
 public final class JdbcWorkflowStore implements WorkflowStore {
 
-    private final String owner = UUID.randomUUID().toString();
-    private final long leaseMillis;
+    private final TaskLeases leases;
     private final JdbcTemplate jdbc;
     private final WaitInbox inbox;
     private final TransactionTemplate transaction;
+    private final TransactionTemplate enlistedStart;
     private final WorkflowRegistry registry;
     private final Map<WorkflowKey, String> plans = new java.util.concurrent.ConcurrentHashMap<>();
     private final JsonMapper json = JsonMapper.builder().build();
@@ -36,12 +39,16 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     }
 
     public JdbcWorkflowStore(DataSource source, WorkflowRegistry registry, Duration leaseDuration) {
-        leaseMillis = leaseDuration.toMillis();
-        if (leaseMillis < 1) throw new IllegalArgumentException("Lease must last at least 1 ms");
         this.registry = registry;
         jdbc = new JdbcTemplate(source);
+        leases = new TaskLeases(jdbc, leaseDuration);
         inbox = new WaitInbox(jdbc);
-        transaction = new TransactionTemplate(new JdbcTransactionManager(source));
+        var manager = new JdbcTransactionManager(source);
+        manager.setValidateExistingTransaction(true);
+        // Never silently open a second transaction when the host is using another DataSource.
+        enlistedStart = new TransactionTemplate(manager);
+        enlistedStart.setPropagationBehavior(TransactionDefinition.PROPAGATION_MANDATORY);
+        transaction = new TransactionTemplate(manager);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -51,16 +58,19 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         var key = request.workflow();
         var input = encode(request.input());
 
-        if (tooLarge(input)) 
+        if (tooLarge(input))
             throw new IllegalArgumentException("Payload exceeds 64 KiB");
 
-        return transaction.execute(tx -> {
+        var submission = TransactionSynchronizationManager.isActualTransactionActive()
+                ? enlistedStart : transaction;
+        return submission.execute(tx -> {
             var id = UUID.randomUUID();
             var initial = new WorkflowRun(id.toString(), definition(key), 0);
+            var pinnedPlan = plan(initial.definition());
             int inserted = jdbc.update("""
                     INSERT INTO chronos.workflow_run(id,name,definition_version,business_key,input,status,plan)
                     VALUES (?,?,?,?,?::jsonb,?,?::jsonb) ON CONFLICT (name,business_key) DO NOTHING
-                    """, id, key.name(), key.version(), request.businessKey(), input, initial.status().name(), plan(initial.definition()));
+                    """, id, key.name(), key.version(), request.businessKey(), input, initial.status().name(), pinnedPlan);
 
             if (inserted == 0) {
                 // A fresh READ COMMITTED statement sees the winning concurrent insert.
@@ -70,7 +80,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
                         """, (rs, n) -> {
                     if (!rs.getBoolean("matches")) throw new IllegalArgumentException("Conflicting start request");
                     return rs.getObject("id", UUID.class);
-                }, key.version(), input, plan(initial.definition()), key.name(), request.businessKey());
+                }, key.version(), input, pinnedPlan, key.name(), request.businessKey());
             }
 
             event(id, 0, "WORKFLOW_STARTED", null);
@@ -158,13 +168,13 @@ public final class JdbcWorkflowStore implements WorkflowStore {
             recoverExpired(id, run, call);
             return Optional.empty();
         }
-        var claim = claim(id, run.nextIndex(), call.id());
+        var claim = leases.claim(id, run.nextIndex(), call.id());
         if (claim.isEmpty()) {
             // Recovery may park the run or schedule a future retry without invoking Java.
             var recovered = recoverExpired(id, run, call);
             if (recovered.isEmpty()) return Optional.empty();
             run = recovered.get();
-            claim = claim(id, run.nextIndex(), call.id());
+            claim = leases.claim(id, run.nextIndex(), call.id());
             if (claim.isEmpty()) return Optional.empty();
         }
 
@@ -178,16 +188,8 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         return Optional.of(new Invocation(call.handler(), context, revision, task.generation()));
     }
 
-    private record Expired(UUID id, int attempt, boolean idempotent) {}
-
-    // The run is locked. Lock and recheck the task too, since a heartbeat may have renewed it.
     private Optional<WorkflowRun> recoverExpired(UUID id, WorkflowRun run, StepSpec.Call call) {
-        var expired = jdbc.query("""
-                SELECT id, attempt, idempotent FROM chronos.workflow_task
-                WHERE run_id=? AND step_index=? AND step_id=?
-                  AND state='LEASED' AND lease_until <= clock_timestamp() FOR UPDATE
-                """, (rs, n) -> new Expired(rs.getObject("id", UUID.class), rs.getInt("attempt"),
-                rs.getBoolean("idempotent")), id, run.nextIndex(), call.id()).stream().findFirst();
+        var expired = leases.lockExpired(id, run.nextIndex(), call.id());
         if (expired.isEmpty()) return Optional.empty();
 
         var task = expired.get();
@@ -195,7 +197,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         boolean retry = next.status() != WorkflowStatus.REVIEW;
         long delay = retry ? call.retry().delayMillis(task.attempt()) : 0;
         jdbc.update("""
-                UPDATE chronos.workflow_task SET state=?, owner=NULL, lease_until=NULL, last_error=?,
+                UPDATE chronos.workflow_task SET state=?, owner=NULL, lease_until=NULL, last_error=?, effect_unknown=true,
                     available_at=clock_timestamp() + ? * interval '1 millisecond'
                 WHERE id=?
                 """, retry ? "READY" : "BLOCKED", next.failureReason().orElse("Lease expired"), delay, task.id());
@@ -204,31 +206,9 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         return retry && delay == 0 ? Optional.of(next) : Optional.empty();
     }
 
-    private record Claim(UUID id, int attempt, long generation) {}
-
-    private Optional<Claim> claim(UUID id, int index, String step) {
-        return jdbc.query("""
-                UPDATE chronos.workflow_task
-                SET state='LEASED', owner=?, generation=generation+1, attempt=attempt+1,
-                    lease_until=clock_timestamp()+? * interval '1 millisecond'
-                WHERE run_id=? AND step_index=? AND step_id=?
-                  AND state='READY' AND available_at <= clock_timestamp()
-                RETURNING id, attempt, generation
-                """, (rs, n) -> new Claim(rs.getObject("id", UUID.class), rs.getInt("attempt"),
-                rs.getLong("generation")), owner, leaseMillis, id, index, step).stream().findFirst();
-    }
-
     @Override
     public boolean renew(Invocation invocation) {
-        var ctx = invocation.context();
-        // One short update. Heartbeats never change the run revision or create history.
-        return transaction.execute(tx -> jdbc.update("""
-                UPDATE chronos.workflow_task
-                SET lease_until = clock_timestamp() + ? * interval '1 millisecond'
-                WHERE id=? AND run_id=? AND step_id=? AND state='LEASED'
-                  AND owner=? AND generation=? AND attempt=? AND lease_until > clock_timestamp()
-                """, leaseMillis, ctx.operationId(), ctx.runId(), ctx.stepId(), owner,
-                invocation.generation(), ctx.attempt()) == 1);
+        return transaction.execute(tx -> leases.renew(invocation));
     }
 
     private Map<String, String> input(UUID id) {
@@ -242,13 +222,11 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         jdbc.query("""
                 SELECT step_id,output FROM chronos.workflow_task
                 WHERE run_id=? AND direction='FORWARD' AND state='SUCCEEDED' AND step_index < ?
-                """, rs -> { outputs.put(rs.getString(1), decode(rs.getString(2))); }, id, index);
-                
-        jdbc.query("""
+                UNION ALL
                 SELECT w.step_id,s.payload FROM chronos.workflow_wait w
                 JOIN chronos.run_signal s ON s.run_id=w.run_id AND s.delivery_id=w.consumed_delivery_id
                 WHERE w.run_id=? AND w.state='SIGNALED' AND w.step_index < ?
-                """, rs -> { outputs.put(rs.getString(1), decode(rs.getString(2))); }, id, index);
+                """, rs -> { outputs.put(rs.getString(1), decode(rs.getString(2))); }, id, index, id, index);
         return outputs;
     }
 
@@ -278,11 +256,14 @@ public final class JdbcWorkflowStore implements WorkflowStore {
             var run = lock(id);
             long expected = invocation.revision() + (run.status() == WorkflowStatus.CANCELLING ? 1 : 0);
             if (run.revision() != expected) throw new IllegalStateException("Stale revision");
-            var next = run.apply(outcome, context.attempt());
+            boolean unknown = outcome instanceof StepOutcome.Failure && context.attempt() > 1
+                    && Boolean.TRUE.equals(jdbc.queryForObject(
+                            "SELECT effect_unknown FROM chronos.workflow_task WHERE id=?", Boolean.class, context.operationId()));
+            var next = run.apply(outcome, context.attempt(), unknown);
             saveSnapshot(id, next);
             String step = context.stepId();
             if (outcome instanceof StepOutcome.Success) {
-                updateTask(invocation, run, "SUCCEEDED", output, null, 0);
+                leases.finish(invocation, run.nextIndex(), "SUCCEEDED", output, null, 0, false);
                 event(id, next.revision(), "STEP_SUCCEEDED", step);
                 return schedule(id, next, false);
             } else {
@@ -294,7 +275,9 @@ public final class JdbcWorkflowStore implements WorkflowStore {
                     default -> "FAILED";
                 };
                 long delay = state.equals("READY") ? run.currentCall().orElseThrow().retry().delayMillis(context.attempt()) : 0;
-                updateTask(invocation, run, state, null, failure.reason(), delay);
+                leases.finish(invocation, run.nextIndex(), state, null, failure.reason(), delay,
+                        unknown || failure.kind() == StepOutcome.Kind.RETRYABLE_UNKNOWN
+                                || failure.kind() == StepOutcome.Kind.UNCERTAIN);
                 event(id, next.revision(), state.equals("READY") ? "RETRY_SCHEDULED" : "STEP_" + state, step);
                 if (state.equals("FAILED")) return schedule(id, next, false);
             }
@@ -305,24 +288,12 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     private void saveSnapshot(UUID id, WorkflowRun next) {
         jdbc.update("""
                 UPDATE chronos.workflow_run SET next_index=?,revision=?,status=?,failure=?,terminal_target=?,
+                    original_failure=CASE WHEN ? THEN COALESCE(original_failure, ?) ELSE original_failure END,
                     updated_at=clock_timestamp() WHERE id=?
                 """, next.nextIndex(), next.revision(), next.status().name(),
-                next.failureReason().orElse(null), next.terminalTarget() == null ? null : next.terminalTarget().name(), id);
-    }
-
-    // A stale claim must roll back the entire transaction, including the snapshot.
-    private void updateTask(Invocation invocation, WorkflowRun run, String state,
-                            String output, String error, long delayMillis) {
-        var context = invocation.context();
-        int changed = jdbc.update("""
-                UPDATE chronos.workflow_task SET state=?, output=?::jsonb, last_error=?,
-                    owner=NULL, lease_until=NULL, available_at=clock_timestamp()+? * interval '1 millisecond'
-                WHERE id=? AND run_id=? AND step_index=? AND step_id=? AND state='LEASED'
-                  AND owner=? AND generation=? AND attempt=? AND lease_until > clock_timestamp()
-                """, state, output, error, delayMillis,
-                context.operationId(), context.runId(), run.nextIndex(), context.stepId(), owner,
-                invocation.generation(), context.attempt());
-        if (changed != 1) throw new IllegalStateException("Lost task ownership");
+                next.failureReason().orElse(null), next.terminalTarget() == null ? null : next.terminalTarget().name(),
+                next.status() == WorkflowStatus.COMPENSATING && next.terminalTarget() == WorkflowStatus.FAILED,
+                next.failureReason().orElse(null), id);
     }
 
     private WorkflowDefinition definition(WorkflowKey key) {
@@ -379,13 +350,14 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     }
 
     @Override
-    public void signal(UUID id, String signal, String deliveryId, Map<String, String> payload) {
+    public SignalDisposition signal(UUID id, String signal, String deliveryId, Map<String, String> payload) {
         String input = encode(Map.copyOf(payload));
         if (tooLarge(input)) throw new IllegalArgumentException("Signal exceeds 64 KiB");
-        transaction.executeWithoutResult(tx -> {
+        return transaction.execute(tx -> {
             var run = lock(id);
-            inbox.accept(id, run, signal, deliveryId, input);
+            if (!inbox.accept(id, run, signal, deliveryId, input)) return SignalDisposition.DUPLICATE;
             if (run.status() == WorkflowStatus.WAITING) schedule(id, run, true);
+            return inbox.disposition(id, deliveryId);
         });
     }
 
@@ -426,7 +398,27 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     }
 
     @Override
-    public void resolve(UUID id, ReviewDecision decision) {
+    public Optional<ReviewTarget> reviewTarget(UUID id) {
+        return jdbc.query("""
+                SELECT r.*, t.id AS operation_id, t.step_id, t.direction
+                FROM chronos.workflow_run r JOIN chronos.workflow_task t
+                  ON t.run_id=r.id AND t.step_index=r.next_index
+                WHERE r.id=? AND r.status='REVIEW' AND t.state='BLOCKED'
+                """, (rs, n) -> {
+            var run = snapshot(rs, n);
+            var direction = Direction.valueOf(rs.getString("direction"));
+            var call = (StepSpec.Call) run.definition().steps().get(run.nextIndex());
+            if (direction == Direction.COMPENSATE) call = call.compensation();
+            if (call == null || !call.id().equals(rs.getString("step_id")))
+                throw new IllegalStateException("Blocked task conflicts with pinned plan");
+            var task = new BlockedTask(rs.getObject("operation_id", UUID.class), call.id(), direction, run.revision(),
+                    Optional.ofNullable(rs.getString("original_failure")));
+            return new ReviewTarget(task, call.handler(), !call.binding().isEmpty());
+        }, id).stream().findFirst();
+    }
+
+    @Override
+    public void resolve(UUID id, ReviewDecision decision, BlockedTask expected) {
         var evidence = encode(Map.of("operator", decision.operator(), "evidence", decision.evidence(),
                 "result", decision.result().name()));
         if (tooLarge(evidence)) throw new IllegalArgumentException("Review evidence exceeds 64 KiB");
@@ -437,17 +429,18 @@ public final class JdbcWorkflowStore implements WorkflowStore {
             if (run.status() != WorkflowStatus.REVIEW || run.revision() != decision.revision())
                 throw new IllegalStateException("Stale review decision");
             boolean success = decision.result() == ReviewDecision.Result.CONFIRMED_SUCCESS;
-            var task = jdbc.queryForObject("""
-                    UPDATE chronos.workflow_task SET state=?, output=?::jsonb
-                    WHERE run_id=? AND state='BLOCKED' RETURNING direction, step_id
-                    """, (rs, n) -> Map.entry(rs.getString(1), rs.getString(2)),
-                    success ? "SUCCEEDED" : "FAILED", success ? output : null, id);
-            var next = run.resolve(success, task.getKey().equals("COMPENSATE"));
+            int updated = jdbc.update("""
+                    UPDATE chronos.workflow_task SET state=?, output=?::jsonb, effect_unknown=false
+                    WHERE run_id=? AND state='BLOCKED' AND id=? AND step_id=? AND direction=? AND step_index=?
+                    """, success ? "SUCCEEDED" : "FAILED", success ? output : null, id, expected.operationId(),
+                    expected.stepId(), expected.direction().name(), run.nextIndex());
+            if (updated != 1 || expected.revision() != run.revision()) throw new IllegalStateException("Stale review task");
+            var next = run.resolve(success, expected.direction() == Direction.COMPENSATE, expected.originalFailure().orElse(null));
             saveSnapshot(id, next);
             jdbc.update("""
                     INSERT INTO chronos.run_event(run_id,sequence,kind,step_id,detail)
                     VALUES (?,?,'REVIEW_RESOLVED',?,?::jsonb)
-                    """, id, next.revision(), task.getValue(), evidence);
+                    """, id, next.revision(), expected.stepId(), evidence);
             schedule(id, next, false);
         });
     }

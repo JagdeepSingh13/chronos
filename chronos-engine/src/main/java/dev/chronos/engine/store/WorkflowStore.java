@@ -2,7 +2,9 @@ package dev.chronos.engine.store;
 
 import dev.chronos.api.ChronosClient.RunEvent;
 import dev.chronos.api.StartRequest;
+import dev.chronos.api.SignalDisposition;
 import dev.chronos.api.ReviewDecision;
+import dev.chronos.api.WorkflowOperator.BlockedTask;
 import dev.chronos.api.ActivityContext;
 import dev.chronos.core.StepOutcome;
 import dev.chronos.core.WorkflowKey;
@@ -18,9 +20,11 @@ public interface WorkflowStore {
 
     UUID start(StartRequest request);
 
-    void signal(UUID id, String signal, String deliveryId, Map<String, String> payload);
+    SignalDisposition signal(UUID id, String signal, String deliveryId, Map<String, String> payload);
     void cancel(UUID id, String requestId);
-    void resolve(UUID id, ReviewDecision decision);
+    record ReviewTarget(BlockedTask task, String handler, boolean typed) {}
+    Optional<ReviewTarget> reviewTarget(UUID id);
+    void resolve(UUID id, ReviewDecision decision, BlockedTask expected);
 
     Optional<WorkflowRun> find(UUID id);
 

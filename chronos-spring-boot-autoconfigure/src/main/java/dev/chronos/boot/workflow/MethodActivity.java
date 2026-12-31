@@ -1,6 +1,6 @@
 package dev.chronos.boot.workflow;
 
-import dev.chronos.api.Activity;
+import dev.chronos.engine.TypedActivity;
 import dev.chronos.api.ActivityContext;
 import dev.chronos.api.RetryableStepException;
 import dev.chronos.boot.annotation.FromStep;
@@ -25,7 +25,7 @@ import org.springframework.boot.convert.DurationStyle;
 import org.springframework.util.ReflectionUtils;
 
 /** Bind arguments once, then invoke the actual Spring bean for each attempt. */
-final class MethodActivity implements Activity {
+final class MethodActivity implements TypedActivity {
 
     private final JdbcIdempotency receipts;
     private final Idempotent protection;
@@ -102,6 +102,8 @@ final class MethodActivity implements Activity {
             return new StepOutcome.Success(call.id(), executeOnce(context));
         } catch (RetryableStepException ex) {
             // Catch outside the receipt transaction so a retry rolls back any partial writes.
+            if (protection != null && protection.mode() == Idempotent.Mode.EXTERNAL && !ex.confirmedRefusal())
+                return new StepOutcome.Failure(call.id(), "External outcome unknown", StepOutcome.Kind.RETRYABLE_UNKNOWN);
             return new StepOutcome.Failure(call.id(), "Step requested retry", StepOutcome.Kind.TRANSIENT);
         }
     }
@@ -119,7 +121,23 @@ final class MethodActivity implements Activity {
     private Map<String, String> invoke(ActivityContext context) {
         Object[] args = arguments.stream().map(argument -> argument.apply(context)).toArray();
         Object result = ReflectionUtils.invokeMethod(method, bean, args);
-        return resultType == void.class ? Map.of() : workflows.encode(result, resultType);
+        return encodeResult(result);
+    }
+
+    @Override
+    public Map<String, String> encodeResult(Object value) {
+        if (resultType == void.class && value == null) return Map.of();
+        if (!resultType.isInstance(value)) throw new IllegalArgumentException("Expected " + resultType.getName());
+        return workflows.encode(value, resultType);
+    }
+
+    @Override
+    public void validateResult(Map<String, String> output) {
+        if (resultType == void.class) {
+            if (!output.isEmpty()) throw new IllegalArgumentException("Void step cannot have output");
+        } else {
+            workflows.validateResult(output, resultType);
+        }
     }
     
 }

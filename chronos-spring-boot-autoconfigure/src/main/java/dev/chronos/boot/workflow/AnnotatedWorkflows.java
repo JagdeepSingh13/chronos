@@ -39,6 +39,7 @@ public final class AnnotatedWorkflows implements WorkflowCodec {
     private final JsonMapper json = JsonMapper.builder()
             .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
             .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
             .build();
 
@@ -137,6 +138,19 @@ public final class AnnotatedWorkflows implements WorkflowCodec {
         var payload = Map.of("json", json.writeValueAsString(Objects.requireNonNull(value)));
         decode(payload, type); // Check that the next JVM can read this value before saving it.
         return payload;
+    }
+
+    void validateResult(Map<String, String> output, Class<?> type) {
+        try {
+            // Jackson can coerce a JSON number into a String. Reject any change in shape.
+            if (output.size() == 1 && output.containsKey("json")) {
+                var value = decode(output, type);
+                if (json.readTree(output.get("json")).equals(json.valueToTree(value))) return;
+            }
+        } catch (RuntimeException ignored) {
+            // Do not expose the operator's payload in a parsing error.
+        }
+        throw new IllegalArgumentException("Expected a saved result of type " + type.getName());
     }
 
     @Override

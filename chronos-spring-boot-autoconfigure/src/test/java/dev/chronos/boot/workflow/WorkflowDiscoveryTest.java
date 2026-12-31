@@ -36,6 +36,22 @@ class WorkflowDiscoveryTest {
         public String uppercase(String input) { return input.toUpperCase(Locale.ROOT); }
     }
 
+    record Receipt(String orderId, int cents) {}
+
+    @Test
+    void previousJsonEnvelopeStillDecodesAndIncompatibleReviewPayloadsFail() {
+        context.run(app -> {
+            var codec = app.getBean(AnnotatedWorkflows.class);
+            var legacy = Map.of("json", "{\"orderId\":\"O-1\",\"cents\":42}");
+            assertThat(codec.decode(legacy, Receipt.class)).isEqualTo(new Receipt("O-1", 42));
+            codec.validateResult(legacy, Receipt.class);
+            for (String invalid : List.of("{}", "null", legacy.get("json") + " {}", "{\"orderId\":123,\"cents\":42}")) {
+                assertThatThrownBy(() -> codec.validateResult(Map.of("json", invalid), Receipt.class))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+        });
+    }
+
     @Test
     void explicitImportBuildsAnOrderedVersionedPlanAlongsideManualBeans() {
         var manual = new WorkflowDefinition("manual", List.of("A"));

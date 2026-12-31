@@ -9,10 +9,8 @@ import dev.chronos.boot.workflow.AnnotatedWorkflows;
 import dev.chronos.core.StepOutcome;
 import dev.chronos.core.WorkflowStatus;
 import dev.chronos.engine.store.WorkflowStore;
-import dev.chronos.jdbc.ChronosSchema;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
-import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -60,12 +58,11 @@ class AutomaticIdempotencyTest {
         var wallet = UUID.randomUUID();
         var run = new AtomicReference<UUID>();
         hostWithWallet.run(app -> {
-            ChronosSchema.migrate(app.getBean(DataSource.class));
             var db = app.getBean(JdbcTemplate.class);
             // No uniqueness constraint. A duplicate really would credit the account twice.
             db.execute("CREATE TABLE IF NOT EXISTS public.test_credits(wallet uuid, amount int, result text)");
             var client = app.getBean(ChronosClient.class);
-            run.set(client.start(Wallet.class, new Credit(wallet, 500)));
+            run.set(client.startFresh(Wallet.class, new Credit(wallet, 500)));
             var task = app.getBean(WorkflowStore.class).reserve(run.get()).orElseThrow();
             var step = app.getBean(AnnotatedWorkflows.class).activities().getFirst();
             assertThat(step.execute(task.context())).isInstanceOf(StepOutcome.Success.class);
@@ -74,11 +71,12 @@ class AutomaticIdempotencyTest {
             // Deliberately omit finish and close Spring.
         });
         hostWithWallet.run(app -> {
+            var driver = app.getBean(ManualDriver.class);
             var db = app.getBean(JdbcTemplate.class);
             var client = app.getBean(ChronosClient.class);
             var result = db.queryForObject("SELECT result FROM public.test_credits WHERE wallet=?", String.class, wallet);
             db.update("UPDATE chronos.workflow_task SET lease_until=now() WHERE run_id=?", run.get());
-            assertThat(client.tick(run.get()).orElseThrow().status()).isEqualTo(WorkflowStatus.COMPLETED);
+            assertThat(driver.tick(run.get()).orElseThrow().status()).isEqualTo(WorkflowStatus.COMPLETED);
             assertThat(client.output(run.get(), "credit", String.class)).contains(result);
             assertThat(db.queryForObject("SELECT sum(amount) FROM public.test_credits WHERE wallet=?", Long.class, wallet))
                     .isEqualTo(500L);
@@ -104,18 +102,18 @@ class AutomaticIdempotencyTest {
     @Test
     void retryRollsBackBothChangesAndVoidSuccessCommits() {
         host.withBean(RetryWrite.class).run(app -> {
-            ChronosSchema.migrate(app.getBean(DataSource.class));
+            var driver = app.getBean(ManualDriver.class);
             var db = app.getBean(JdbcTemplate.class);
             db.execute("CREATE TABLE IF NOT EXISTS public.test_writes(value text)");
             var key = UUID.randomUUID().toString();
             var client = app.getBean(ChronosClient.class);
-            var id = client.start(RetryWrite.class, key);
+            var id = client.startFresh(RetryWrite.class, key);
             String receipts = "SELECT count(*) FROM chronos.operation_receipt r JOIN chronos.workflow_task t ON r.operation_id=t.id WHERE t.run_id=?";
             String writes = "SELECT count(*) FROM public.test_writes WHERE value=?";
-            assertThat(client.tick(id).orElseThrow().status()).isEqualTo(WorkflowStatus.ACTIVE);
+            assertThat(driver.tick(id).orElseThrow().status()).isEqualTo(WorkflowStatus.ACTIVE);
             assertThat(db.queryForObject(receipts, Integer.class, id)).isZero();
             assertThat(db.queryForObject(writes, Integer.class, key)).isZero();
-            assertThat(client.tick(id).orElseThrow().status()).isEqualTo(WorkflowStatus.COMPLETED);
+            assertThat(driver.tick(id).orElseThrow().status()).isEqualTo(WorkflowStatus.COMPLETED);
             assertThat(db.queryForObject(receipts, Integer.class, id)).isOne();
             assertThat(db.queryForObject(writes, Integer.class, key)).isOne();
             db.update("DELETE FROM public.test_writes WHERE value=?", key);
@@ -143,15 +141,15 @@ class AutomaticIdempotencyTest {
     @Test
     void receiverDeduplicatesLostResponseThenLocalReceiptSkipsRemoteCall() {
         host.withBean(Remote.class).run(app -> {
-            ChronosSchema.migrate(app.getBean(DataSource.class));
+            var driver = app.getBean(ManualDriver.class);
             var client = app.getBean(ChronosClient.class);
-            var id = client.start(Remote.class, "order");
-            assertThat(client.tick(id).orElseThrow().status()).isEqualTo(WorkflowStatus.ACTIVE);
+            var id = client.startFresh(Remote.class, "order");
+            assertThat(driver.tick(id).orElseThrow().status()).isEqualTo(WorkflowStatus.ACTIVE);
             var task = app.getBean(WorkflowStore.class).reserve(id).orElseThrow();
             var step = app.getBean(AnnotatedWorkflows.class).activities().getFirst();
             assertThat(step.execute(task.context())).isInstanceOf(StepOutcome.Success.class);
             app.getBean(JdbcTemplate.class).update("UPDATE chronos.workflow_task SET lease_until=now() WHERE run_id=?", id);
-            assertThat(client.tick(id).orElseThrow().status()).isEqualTo(WorkflowStatus.COMPLETED);
+            assertThat(driver.tick(id).orElseThrow().status()).isEqualTo(WorkflowStatus.COMPLETED);
             var remote = app.getBean(Remote.class);
             UUID key = task.context().operationId();
             assertThat(remote.requests).containsExactly(key, key);

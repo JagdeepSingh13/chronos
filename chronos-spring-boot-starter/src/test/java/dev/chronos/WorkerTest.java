@@ -4,6 +4,8 @@ import dev.chronos.api.*;
 import dev.chronos.boot.worker.ChronosWorker;
 import dev.chronos.core.*;
 import dev.chronos.jdbc.ChronosSchema;
+import dev.chronos.engine.TaskWorker;
+import dev.chronos.engine.DefaultChronosClient;
 import dev.chronos.engine.store.WorkflowStore;
 import java.time.Duration;
 import java.time.Instant;
@@ -69,15 +71,14 @@ class WorkerTest {
                         "spring.datasource.password=" + System.getenv("CHRONOS_DB_PASSWORD"),
                         "spring.datasource.hikari.connection-timeout=2000",
                         "chronos.worker.enabled=true", "chronos.worker.concurrency=2",
-                        "chronos.worker.poll-interval=30ms", "chronos.worker.lease-duration=3s",
-                        "chronos.worker.heartbeat-interval=200ms", "chronos.worker.shutdown-grace=5s");
+                        "chronos.worker.poll-interval=30ms", "chronos.worker.lease-duration=3s");
     }
 
     @Test
     void worker() {
         // Flyway needs an additional connection during setup. Isolate the worker's pool.
         ChronosSchema.migrate(new DriverManagerDataSource(URL, "chronos", System.getenv("CHRONOS_DB_PASSWORD")));
-        var singleConnection = host().withPropertyValues("chronos.worker.migrate=false",
+        var singleConnection = host().withPropertyValues("chronos.schema.initialize=false",
                 "spring.datasource.hikari.maximum-pool-size=1");
         singleConnection.run(app -> {
             var client = app.getBean(ChronosClient.class);
@@ -151,11 +152,15 @@ class WorkerTest {
 
     @Test
     void interruptsBlockedHandlerAtDeadline() {
-        host().withPropertyValues("chronos.worker.shutdown-grace=100ms").run(app -> {
-            var client = app.getBean(ChronosClient.class);
+        host().withPropertyValues("chronos.worker.enabled=false").run(app -> {
+            var client = app.getBean(DefaultChronosClient.class);
             var id = client.start(new StartRequest(key, "blocked", Map.of()));
-            assertThat(started.poll(5, TimeUnit.SECONDS)).isEqualTo(id);
-            app.getBean(ChronosWorker.class).stop();
+            var worker = new TaskWorker(client, 1, Duration.ofMillis(30), Duration.ofSeconds(1));
+            try {
+                assertThat(started.poll(5, TimeUnit.SECONDS)).isEqualTo(id);
+            } finally {
+                worker.shutdown(Duration.ofMillis(100));
+            }
             assertThat(interrupted.await(2, TimeUnit.SECONDS)).isTrue();
             assertThat(client.inspect(id).orElseThrow().revision()).isOne();
         });

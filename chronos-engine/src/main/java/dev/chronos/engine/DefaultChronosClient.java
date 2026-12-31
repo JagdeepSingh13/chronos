@@ -7,8 +7,8 @@ import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 
-/** A tick runs one activity on the caller's thread. */
-public final class DefaultChronosClient implements ChronosClient {
+/** One engine serves application calls, manual execution and operator review. */
+public final class DefaultChronosClient implements ChronosClient, WorkflowOperator, ManualDriver {
 
     private final WorkflowStore store;
     private final WorkflowRegistry registry;
@@ -16,12 +16,8 @@ public final class DefaultChronosClient implements ChronosClient {
     private final Set<WorkflowKey> supported;
     private final WorkflowCodec codec;
 
-    public DefaultChronosClient(
-        WorkflowStore store, 
-        WorkflowRegistry registry, 
-        List<Activity> activities,
-        WorkflowCodec codec
-    ) {
+    public DefaultChronosClient(WorkflowStore store, WorkflowRegistry registry,
+                                List<Activity> activities, WorkflowCodec codec) {
         this.codec = codec;
         this.store = store;
         this.registry = registry;
@@ -49,8 +45,8 @@ public final class DefaultChronosClient implements ChronosClient {
     }
 
     @Override
-    public void signal(UUID id, String signal, String deliveryId, Map<String, String> payload) {
-        store.signal(id, signal, deliveryId, Map.copyOf(payload));
+    public SignalDisposition deliver(UUID id, String signal, String deliveryId, Map<String, String> payload) {
+        return store.signal(id, signal, deliveryId, Map.copyOf(payload));
     }
 
     @Override
@@ -60,7 +56,34 @@ public final class DefaultChronosClient implements ChronosClient {
 
     @Override
     public void resolve(UUID id, ReviewDecision decision) {
-        store.resolve(id, decision);
+        var target = target(id, decision.revision());
+        if (decision.result() == ReviewDecision.Result.CONFIRMED_SUCCESS) {
+            var handler = handlers.get(target.handler());
+            if (handler == null || target.typed() && !(handler instanceof TypedActivity))
+                throw new IllegalStateException("Missing review handler");
+            if (handler instanceof TypedActivity typed) typed.validateResult(decision.output());
+        }
+        store.resolve(id, decision, target.task());
+    }
+
+    @Override
+    public Optional<BlockedTask> blocked(UUID id) {
+        return store.reviewTarget(id).map(WorkflowStore.ReviewTarget::task);
+    }
+
+    @Override
+    public void confirmSuccess(UUID id, long revision, String operator, String evidence, Object result) {
+        var target = target(id, revision);
+        if (!(handlers.get(target.handler()) instanceof TypedActivity typed))
+            throw new IllegalArgumentException("Use resolve for a map activity");
+        var decision = new ReviewDecision(revision, operator, evidence,
+                ReviewDecision.Result.CONFIRMED_SUCCESS, typed.encodeResult(result));
+        store.resolve(id, decision, target.task());
+    }
+
+    private WorkflowStore.ReviewTarget target(UUID id, long revision) {
+        return store.reviewTarget(id).filter(target -> target.task().revision() == revision)
+                .orElseThrow(() -> new IllegalStateException("Stale review decision"));
     }
 
     @Override
@@ -92,12 +115,12 @@ public final class DefaultChronosClient implements ChronosClient {
     }
 
     RunView execute(WorkflowStore.Invocation task, BooleanSupplier aborted) {
-        if (aborted.getAsBoolean()) 
+        if (aborted.getAsBoolean())
             throw new CancellationException();
 
         var outcome = invoke(handlers.get(task.handler()), task.context());
         // A handler can swallow interruption. Never start a new write after forced shutdown.
-        if (aborted.getAsBoolean()) 
+        if (aborted.getAsBoolean())
             throw new CancellationException();
 
         var updated = store.finish(task, outcome);
@@ -129,6 +152,9 @@ public final class DefaultChronosClient implements ChronosClient {
         Optional<String> step = run.isComplete() || run.status() == WorkflowStatus.CANCELLED ? Optional.empty()
                 : Optional.of(run.nextStep().orElseGet(() -> plan.steps().get(run.nextIndex()).id()));
 
+        if (run.status() == WorkflowStatus.REVIEW)
+            step = blocked(UUID.fromString(run.id())).filter(task -> task.revision() == run.revision())
+                    .map(BlockedTask::stepId);
         return new RunView(
             UUID.fromString(run.id()), 
             plan.key(), run.status(), run.nextIndex(),

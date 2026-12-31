@@ -26,18 +26,27 @@ public record WorkflowRun(String id, WorkflowDefinition definition, int nextInde
         if (failureReason.isPresent() && failureReason.get().isBlank()) {
             throw new IllegalArgumentException("Failure reason must not be blank");
         }
-        if (stopped && nextIndex == size) throw new IllegalArgumentException("A completed run cannot fail");
         if (terminalTarget != null && terminalTarget != WorkflowStatus.FAILED && terminalTarget != WorkflowStatus.CANCELLED)
             throw new IllegalArgumentException("Invalid cleanup target");
-        if (status == WorkflowStatus.COMPENSATING && (terminalTarget == null || nextIndex == size
-                || !(definition.steps().get(nextIndex) instanceof StepSpec.Call call) || call.compensation() == null))
-            throw new IllegalArgumentException("Missing compensation or target");
-        if (status == WorkflowStatus.CANCELLING && (terminalTarget != WorkflowStatus.CANCELLED
-                || nextIndex == size || !(definition.steps().get(nextIndex) instanceof StepSpec.Call)))
-            throw new IllegalArgumentException("Missing in-flight call");
-        if (!stopped && status != WorkflowStatus.CANCELLING && status != WorkflowStatus.COMPENSATING
-                && status != WorkflowStatus.CANCELLED && status != position(definition, nextIndex)) {
-            throw new IllegalArgumentException("Status conflicts with position");
+
+        var step = nextIndex == size ? null : definition.steps().get(nextIndex);
+        switch (status) {
+            case ACTIVE, WAITING, COMPLETED -> {
+                if (status != position(definition, nextIndex))
+                    throw new IllegalArgumentException("Status conflicts with position");
+            }
+            case FAILED, REVIEW -> {
+                if (step == null) throw new IllegalArgumentException("A completed run cannot fail");
+            }
+            case COMPENSATING -> {
+                if (terminalTarget == null || !(step instanceof StepSpec.Call call) || call.compensation() == null)
+                    throw new IllegalArgumentException("Missing compensation or target");
+            }
+            case CANCELLING -> {
+                if (terminalTarget != WorkflowStatus.CANCELLED || !(step instanceof StepSpec.Call))
+                    throw new IllegalArgumentException("Missing in-flight call");
+            }
+            case CANCELLED -> { /* Cancellation can stop at any position. */ }
         }
     }
 
@@ -103,13 +112,13 @@ public record WorkflowRun(String id, WorkflowDefinition definition, int nextInde
                 ? Objects.requireNonNullElse(reason, "Failure cleanup completed") : null, null);
     }
 
-    public WorkflowRun resolve(boolean effectConfirmed, boolean corrective) {
+    public WorkflowRun resolve(boolean effectConfirmed, boolean corrective, String originalFailure) {
         if (status != WorkflowStatus.REVIEW) throw new IllegalStateException("Not in review");
         if (corrective && !effectConfirmed) throw new IllegalArgumentException("Confirm cleanup before proceeding");
         if (terminalTarget != null) {
             // A successful forward call needs undo. A completed correction is already undone.
             int from = effectConfirmed && !corrective ? nextIndex : nextIndex - 1;
-            return cleanup(from, terminalTarget, null);
+            return cleanup(from, terminalTarget, originalFailure);
         }
         return effectConfirmed ? advance() : cleanup(nextIndex - 1, WorkflowStatus.FAILED, "Confirmed no effect");
     }
@@ -134,6 +143,10 @@ public record WorkflowRun(String id, WorkflowDefinition definition, int nextInde
 
     /** Attempt is supplied by the task owner. No handler calls or scheduling happen here. */
     public WorkflowRun apply(StepOutcome outcome, int attempt) {
+        return apply(outcome, attempt, false);
+    }
+
+    public WorkflowRun apply(StepOutcome outcome, int attempt, boolean earlierEffectUnknown) {
         var call = currentCall().orElseThrow(() -> new IllegalStateException("Run is " + status));
         if (!call.id().equals(outcome.step())) {
             throw new IllegalArgumentException("Expected " + call.id() + " but received " + outcome.step());
@@ -147,8 +160,12 @@ public record WorkflowRun(String id, WorkflowDefinition definition, int nextInde
             return advance();
         }
         var failure = (StepOutcome.Failure) outcome;
-        if (failure.kind() == StepOutcome.Kind.TRANSIENT && attempt < limit && status != WorkflowStatus.CANCELLING)
+        boolean lostReply = failure.kind() == StepOutcome.Kind.RETRYABLE_UNKNOWN;
+        boolean retryable = failure.kind() == StepOutcome.Kind.TRANSIENT || (lostReply && call.retry().idempotent());
+        if (retryable && attempt < limit && status != WorkflowStatus.CANCELLING)
             return move(nextIndex, status, failureReason.orElse(null), terminalTarget);
+        if (earlierEffectUnknown || lostReply)
+            return move(nextIndex, WorkflowStatus.REVIEW, "Unconfirmed effect after attempt " + attempt, terminalTarget);
         if (failure.kind() == StepOutcome.Kind.UNCERTAIN || status == WorkflowStatus.COMPENSATING
                 || (status == WorkflowStatus.CANCELLING && failure.kind() == StepOutcome.Kind.TRANSIENT))
             return move(nextIndex, WorkflowStatus.REVIEW, failure.reason(), terminalTarget);

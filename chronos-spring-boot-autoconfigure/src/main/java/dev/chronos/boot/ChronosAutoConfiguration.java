@@ -22,7 +22,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 
 @AutoConfiguration(afterName = "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration")
-@EnableConfigurationProperties(WorkerProperties.class)
+@EnableConfigurationProperties({WorkerProperties.class, SchemaProperties.class})
 public class ChronosAutoConfiguration {
     @Bean
     @ConditionalOnSingleCandidate(DataSource.class)
@@ -47,8 +47,10 @@ public class ChronosAutoConfiguration {
     @Bean
     @ConditionalOnSingleCandidate(DataSource.class)
     @ConditionalOnMissingBean(WorkflowStore.class)
-    JdbcWorkflowStore workflowStore(DataSource source, WorkflowRegistry registry, WorkerProperties settings) {
-        if (settings.enabled() && settings.migrate()) ChronosSchema.migrate(source);
+    JdbcWorkflowStore workflowStore(DataSource source, WorkflowRegistry registry, WorkerProperties settings,
+                                    SchemaProperties schema) {
+        if (schema.initialize()) ChronosSchema.migrate(source);
+        else ChronosSchema.validate(source);
         return new JdbcWorkflowStore(source, registry, settings.leaseDuration());
     }
 
@@ -64,9 +66,14 @@ public class ChronosAutoConfiguration {
 
     @Bean
     @ConditionalOnProperty(prefix = "chronos.worker", name = "enabled", havingValue = "true")
-    @ConditionalOnBean(DefaultChronosClient.class)
     @ConditionalOnMissingBean
-    ChronosWorker chronosWorker(DefaultChronosClient client, WorkerProperties settings) {
+    ChronosWorker chronosWorker(ObjectProvider<DefaultChronosClient> clients, WorkerProperties settings) {
+        var client = clients.getIfUnique();
+        if (client == null) {
+            throw new IllegalStateException("chronos.worker.enabled=true requires one DefaultChronosClient. "
+                    + "Configure a single or @Primary DataSource or a WorkflowStore. "
+                    + "A custom ChronosClient requires the built-in worker to be disabled.");
+        }
         return new ChronosWorker(client, settings);
     }
 }

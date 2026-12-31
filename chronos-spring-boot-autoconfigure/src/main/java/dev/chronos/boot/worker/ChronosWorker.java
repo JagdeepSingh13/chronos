@@ -2,10 +2,13 @@ package dev.chronos.boot.worker;
 
 import dev.chronos.engine.DefaultChronosClient;
 import dev.chronos.engine.TaskWorker;
+import java.time.Duration;
 import org.springframework.context.SmartLifecycle;
 
 /** Spring starts the worker after bean initialization and stops it before the DataSource closes. */
 public final class ChronosWorker implements SmartLifecycle {
+    private static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(20);
+
     private final DefaultChronosClient client;
     private final WorkerProperties settings;
     private volatile boolean running;
@@ -32,7 +35,7 @@ public final class ChronosWorker implements SmartLifecycle {
         if (!running) return;
 
         running = false;
-        worker.shutdown(settings.shutdownGrace());
+        worker.shutdown(SHUTDOWN_GRACE);
     }
 
     @Override
