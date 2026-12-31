@@ -1,13 +1,15 @@
 # Chapter 6 · How does Chronos pick the next task?
 
+In the examples, `client` is the application’s `ChronosClient` and `driver` is the [ManualDriver](../chronos-core/src/main/java/dev/chronos/api/ManualDriver.java). Spring supplies both through the same engine bean.
+
 In Chapter 5 you knew the run ID. Imagine restarting the JVM with 200 unfinished runs. The caller has lost its list of IDs. PostgreSQL still knows which steps are ready.
 
 ```java
-client.tick(id);   // You choose the run
-client.tickNext(); // PostgreSQL chooses one eligible run
+driver.tick(id);   // You choose the run
+driver.tickNext(); // PostgreSQL chooses one eligible run
 ```
 
-Both return an optional snapshot after at most one step. Empty means this call found nothing it could claim. Work may still be locked, delayed or waiting for another deployment.
+Both return an optional snapshot after at most one step. Empty means no Java handler ran. A poll can still advance a timer or record a recovery decision. Work may still be locked, delayed or waiting for another deployment.
 
 ## What did we change in the engine?
 

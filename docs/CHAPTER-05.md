@@ -1,8 +1,10 @@
 # Chapter 5 · Execute one real step
 
+In the examples, `client` is the application’s `ChronosClient` and `driver` is the [ManualDriver](../chronos-core/src/main/java/dev/chronos/api/ManualDriver.java). Spring supplies both through the same engine bean.
+
 In Chapter 4 we told the store that A succeeded. In a real application someone needs to call A, collect its return value and decide what to save. We built [DefaultChronosClient](../chronos-engine/src/main/java/dev/chronos/engine/DefaultChronosClient.java) to do that job.
 
-Start with the two methods that drive a run. This is the current implementation of the Chapter 5 flow.
+Start with the two methods that drive a run. This simplified excerpt omits the shutdown checks that the worker uses before calling a method and before saving its result.
 
 ~~~java
 public Optional<RunView> tick(UUID runId) {
@@ -26,15 +28,15 @@ How does a string like `read` turn into a method call? [ChronosAutoConfiguration
 
 Boot creates the JDBC store when it can select a DataSource. It creates the client when a store is available. The conditional bean declarations let a host supply its own implementation.
 
-The client is a Spring bean even though its Java class has no @Service annotation. Registering it explicitly lets the host use it without scanning library packages. The host runs ChronosSchema.migrate before first use.
+The client is a Spring bean even though its Java class has no @Service annotation. Registering it explicitly lets the host use it without scanning library packages. The default store prepares the schema before the client becomes available.
 
 ## 2 · Start and advance
 
 ```java
 var id = client.start(request("hello"));
-client.tick(id); // A reads hello, returns HELLO
-client.tick(id); // B sees HELLO in context.outputs().get("A")
-client.tick(id); // Optional.empty(), no work remains
+driver.tick(id); // A reads hello, returns HELLO
+driver.tick(id); // B sees HELLO in context.outputs().get("A")
+driver.tick(id); // Optional.empty(), no work remains
 ```
 
 Run `./db trace` to watch this sequence. Here `request` is the helper in EngineTest. Open DefaultChronosClient.start. It validates every required handler before creating the run. In tick, one call reserves at most one due step and invokes its handler on the caller’s thread. An empty result means no work is ready. Use inspect to distinguish waiting, busy and finished runs.

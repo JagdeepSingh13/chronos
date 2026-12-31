@@ -4,6 +4,14 @@ Chronos is an embedded workflow engine for Spring Boot. It runs ordered Java met
 
 [Architecture](docs/HLD.md) · [Code map](docs/CODE-MAP.md) · [Spring API](docs/CHAPTER-06-5.md) · [Roadmap](docs/ROADMAP.md)
 
+## Integration limits
+
+The [Chapter 10 walkthrough](docs/CHAPTER-10.md) covers the installed starter, transaction boundaries and typed review. Verified with Spring Boot 4.1.1, PostgreSQL 17 and Java 21 and 25.
+
+- **Submission** joins a writable Spring JDBC transaction on the same DataSource. Treat the ID as provisional until commit. A standalone start commits immediately. Other commands still commit independently.
+- **External calls** require provider deduplication. A retryable lost reply in EXTERNAL mode enters review when attempts run out. Use `RetryableStepException.refused("Busy")` only for a confirmed refusal.
+- **Review** requires host authorization and evidence. Inject `WorkflowOperator` to inspect the blocked operation and supply the original Java result.
+
 ## Architecture
 
 ![Spring registers plans in chronos-core. The engine validates starts against the registry, invokes activities and calls WorkflowStore. JDBC applies core state transitions and persists results in PostgreSQL.](docs/assets/chronos-architecture.png)
@@ -14,7 +22,7 @@ Spring builds a shared `WorkflowRegistry`. The engine uses it to validate starts
 
 ## Run locally
 
-Requires Java 25, Maven, and Docker with Compose.
+Requires Java 21 or later, Maven, and Docker with Compose.
 
 ```sh
 ./db trace annotations
@@ -34,7 +42,7 @@ Chronos is a development snapshot built with Spring Boot 4.1.1. Run `mvn install
 </dependency>
 ```
 
-Configure a PostgreSQL `DataSource` and enable the [background worker](docs/CHAPTER-07.md) in `application.yml`. The default JDBC store applies Flyway migrations to the `chronos` schema before polling.
+Configure a PostgreSQL `DataSource` and enable the [background worker](docs/CHAPTER-07.md) in `application.yml`.
 
 ```yaml
 chronos:
@@ -42,7 +50,9 @@ chronos:
     enabled: true
 ```
 
-For manual execution, leave the worker disabled (the default), call `ChronosSchema.migrate(dataSource)` at startup, and use `tick(id)` or `tickNext()` outside a transaction.
+The default JDBC store applies pending migrations at startup, even with the worker off. If your deployment manages the schema, set `chronos.schema.initialize=false`. Startup then checks the required tables and columns without changing them.
+
+For manual execution, leave the worker disabled (the default) and inject `ManualDriver`. Call `tick(id)` or `tickNext()` outside a transaction. See the [five settings and API changes](docs/CHAPTER-10-5.md) if upgrading a development build.
 
 ## Define a workflow
 
@@ -71,7 +81,7 @@ public class ReceiptWorkflow {
 }
 ```
 
-Inject `dev.chronos.api.ChronosClient` as `chronos`. The `start` call returns a run ID. The result remains empty until the step succeeds.
+Inject `dev.chronos.api.ChronosClient` as `chronos`. Use a stable business key for retryable submissions. Use `startFresh(ReceiptWorkflow.class, order)` only when each call should create a new run. The `start` call returns a run ID. The result remains empty until the step succeeds.
 
 ```java
 var order = new ReceiptWorkflow.Order("O-42", 3);
@@ -95,18 +105,19 @@ var receipt = chronos.output(id, "issue", ReceiptWorkflow.Receipt.class);
 Put `@Await(id = "approval", signal = "approved", timeout = "2d")` on the shipping step. Chronos releases the worker while the order waits. Your approval endpoint resumes the run with a stable delivery ID.
 
 ```java
-chronos.signal(runId, "approved", "event-71", Map.of("by", "Alice"));
+var disposition = chronos.deliver(runId, "approved", "event-71", Map.of("by", "Alice"));
 ```
 
 Use `chronos.cancel(runId, "cancel-42")` to stop forward work. A method annotated with `@Compensate("reserve")` can release an earlier hold. [Chapter 9](docs/CHAPTER-09.md) covers deadlines, restart behavior, cleanup and operator review.
 
-**Upgrade** · Apply Flyway through [V3](chronos-storage-jdbc/src/main/resources/chronos/migration/V3__long_running.sql) before polling. Runs created before V3 use name and version only. Keep compatible definitions deployed until those runs finish.
+**Upgrade** · Stop older workers and apply Flyway through [V4](chronos-storage-jdbc/src/main/resources/chronos/migration/V4__effect_certainty.sql) before polling. Runs created before V3 use name and version only. Keep compatible definitions deployed until those runs finish.
 
 ## Development
 
 | Command | Purpose |
 | --- | --- |
 | `./db trace approval` | Restart during a wait, deduplicate approval and cancel a second order. |
+| `mvn install && ./integration-tests/starter-consumer/check.sh` | Verify the installed starter, transaction guarantees, review, lost replies, metadata and schema upgrades on disposable databases. |
 | `mvn test` | Run tests that require no database. |
 | `./db verify` | Run the full build with PostgreSQL integration tests. |
 | `./db stop` | Stop PostgreSQL and retain its data. |

@@ -1,16 +1,20 @@
 # Follow one run through Chronos
 
+In the examples, `client` is the application’s `ChronosClient` and `driver` is the [ManualDriver](../chronos-core/src/main/java/dev/chronos/api/ManualDriver.java). Spring supplies both through the same engine bean.
+
+**Evaluating an integration?** Read the [Chapter 10 walkthrough](CHAPTER-10.md) for submission, manual execution and operator review.
+
 **Using Chronos in Spring?** Start with [Chapter 6.5](CHAPTER-06-5.md) and run `./db trace annotations`. The rest of this page follows the lower-level engine.
 
 The [class map](chronos-class-map.html) shows how Spring wires Chronos. In the auto-configuration module, `dev.chronos.boot` contains the bean factory and `dev.chronos.boot.annotation` contains the annotations. Follow `boot.workflow` for discovery, [step validation](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/workflow/StepValidator.java) and invocation. Follow `boot.worker` for settings and lifecycle.
 
-Open [EngineTest](../chronos-spring-boot-starter/src/test/java/dev/chronos/EngineTest.java) and search for happyPath. This is the small Spring host that exercises the installed starter. The methods read and write are the application's operations. Chronos only knows their names.
+Open [EngineTest](../chronos-spring-boot-starter/src/test/java/dev/chronos/EngineTest.java) and search for happyPath. This Spring host exercises the starter inside the reactor. The [Chapter 10 consumer](../integration-tests/starter-consumer/pom.xml) separately resolves installed artifacts. The methods read and write are the application's operations. Chronos only knows their names.
 
 ```text
 client.start(request)    → save a run and schedule A
-client.tick(id)          → A reads "hello" and saves "HELLO"
-client.tick(id)          → B reads A's output and finishes
-client.tick(id)          → empty, there is no more work
+driver.tick(id)          → A reads "hello" and saves "HELLO"
+driver.tick(id)          → B reads A's output and finishes
+driver.tick(id)          → empty, there is no more work
 ```
 
 **Who drives automatic work?** Spring starts [ChronosWorker](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/worker/ChronosWorker.java). Each [TaskWorker](../chronos-engine/src/main/java/dev/chronos/engine/TaskWorker.java) slot calls reserveNext, schedules a heartbeat, then calls execute. Follow [Chapter 7](CHAPTER-07.md) with `./db trace worker`.
@@ -34,7 +38,7 @@ return reserveNext().map(this::execute);
 | [JdbcWorkflowStore.reserve](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java) | A goes from READY to LEASED. The transaction commits before returning. | A second caller cannot take the same ready task. |
 | [DefaultChronosClient.invoke](../chronos-engine/src/main/java/dev/chronos/engine/DefaultChronosClient.java) | On the first tick the handler is read. On the second it is write and context.outputs contains A’s result. | User code runs outside the claim transaction. |
 | [WorkflowRun.apply](../chronos-core/src/main/java/dev/chronos/core/WorkflowRun.java) | Compare the expected step, outcome and attempt. | One matching success advances one position. |
-| [JdbcWorkflowStore.commit](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java) | saveSnapshot, updateTask, event and schedule run together. | A failed insert of B rolls back A's completion. The earlier reservation remains committed. |
+| [JdbcWorkflowStore.commit](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java) | saveSnapshot, [TaskLeases.finish](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/TaskLeases.java), event and schedule run together. | A failed insert of B rolls back A's completion. The earlier reservation remains committed. |
 
 ## Second pass · Predict the next line
 
@@ -57,7 +61,7 @@ Use this table as a lookup when you have a question. The five Maven modules shar
 
 | Question | Open these files |
 |---|---|
-| What can my application ask Chronos to do? | [ChronosClient](../chronos-core/src/main/java/dev/chronos/api/ChronosClient.java) provides typed starts and output lookup as well as the manual API. [StartRequest](../chronos-core/src/main/java/dev/chronos/api/StartRequest.java) carries the plan, business key and input. |
+| What can my application ask Chronos to do? | [ChronosClient](../chronos-core/src/main/java/dev/chronos/api/ChronosClient.java) provides starts, queries, delivery and cancellation. ManualDriver controls execution. WorkflowOperator handles review. [StartRequest](../chronos-core/src/main/java/dev/chronos/api/StartRequest.java) carries the plan, business key and input. |
 | Which version of the plan runs? | [WorkflowKey](../chronos-core/src/main/java/dev/chronos/core/WorkflowKey.java) identifies it. [WorkflowDefinition](../chronos-core/src/main/java/dev/chronos/core/WorkflowDefinition.java) holds its steps. [WorkflowRegistry](../chronos-core/src/main/java/dev/chronos/core/WorkflowRegistry.java) looks it up and checks handler names. |
 | What can a step do? | [StepSpec](../chronos-core/src/main/java/dev/chronos/core/StepSpec.java) describes a call or wait. [RetryPolicy](../chronos-core/src/main/java/dev/chronos/core/RetryPolicy.java) sets the attempt limit and delay. |
 | How does Spring find a workflow? | [AnnotatedWorkflows](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/workflow/AnnotatedWorkflows.java) registers the plan and implements [WorkflowCodec](../chronos-engine/src/main/java/dev/chronos/engine/WorkflowCodec.java). [MethodActivity](../chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/workflow/MethodActivity.java) invokes the bean. |

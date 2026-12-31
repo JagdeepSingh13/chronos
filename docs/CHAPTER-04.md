@@ -22,7 +22,7 @@ Run `./db verify` to apply the schema and run the integration checks against thi
 
 ## 2 · Open the migration
 
-Open the [first SQL migration](../chronos-storage-jdbc/src/main/resources/chronos/migration/V1__workflow_storage.sql). Flyway applies each numbered SQL file once and records it in chronos.flyway_schema_history. [Chapter 8](CHAPTER-08.md) adds the V2 migration. [Chapter 9](CHAPTER-09.md) adds V3 to pin the plan and identify wait outputs. The host calls `ChronosSchema.migrate(dataSource)` before the first client operation.
+Open the [first SQL migration](../chronos-storage-jdbc/src/main/resources/chronos/migration/V1__workflow_storage.sql). Flyway applies each numbered SQL file once and records it in chronos.flyway_schema_history. [Chapter 8](CHAPTER-08.md) adds the V2 migration. [Chapter 9](CHAPTER-09.md) adds V3 to pin the plan and identify wait outputs. [Chapter 10](CHAPTER-10.md) adds V4 for uncertain effects and cleanup history. The starter applies pending migrations by default. With `chronos.schema.initialize=false`, the host applies them before startup and Chronos checks the schema.
 
 | Table | Question it answers |
 |---|---|

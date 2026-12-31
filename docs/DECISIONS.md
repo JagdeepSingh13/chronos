@@ -27,7 +27,7 @@ The root aggregates five modules and manages their versions. Each child declares
 ## Storage decisions and future choices
 
 - Chapter 3 uses immutable string maps at the API boundary. Chapter 4 stores input and output as JSONB, with a 64 KiB limit per encoded map.
-- Chapter 4 · The host explicitly migrates the chronos schema. Compare version and stored JSONB directly for duplicate starts. Keep deduplication records until a retention policy is agreed.
+- Chapter 4 · The starter prepares the chronos schema unless the host takes responsibility. Compare version and stored JSONB directly for duplicate starts. Keep deduplication records until a retention policy is agreed.
 - Chapter 7 · [Worker settings](CHAPTER-07.md) are configurable per application.
 - Chapter 9 · Specify operator permissions and evidence required to resolve uncertain external effects.
 
@@ -59,7 +59,7 @@ Use the existing ready-task index and lock one run with SKIP LOCKED. A busy run 
 
 ## Chapter 7 · One polling loop per execution slot
 
-Keep the worker opt-in. Two slots by default give independent runs a chance to progress while keeping pending tasks in PostgreSQL. Separate heartbeat threads keep renewals independent of handler latency. Shutdown wakes idle loops and allows active slots to finish before requesting interruption. The default JDBC worker migrates before polling unless the host manages its own migrations. Expired tasks stay leased until recovery policy is implemented.
+Keep the worker opt-in. Two slots by default give independent runs a chance to progress while keeping pending tasks in PostgreSQL. Separate heartbeat threads keep renewals independent of handler latency. Shutdown wakes idle loops and allows active slots to finish before requesting interruption. The default JDBC store migrates at startup unless the host manages its own migrations. Chapter 8 handles expired tasks.
 
 ## Chapter 8 · Recovery after a lost response
 
@@ -72,3 +72,12 @@ Separate the attempt budget in `@Retry` from the effect contract in [@Idempotent
 ## Chapter 9 · Long-running workflows
 
 The run row serializes signals, deadlines, completion and cancellation. Buffered delivery leaves the lease revision intact. A cancellation during a live claim adds one revision and permits only that fenced claim to report its result. Reverse tasks reuse the same queue and keep their own operation IDs. A missing definition on one replica cannot prove the version is permanently unavailable, so the poller leaves it for compatible workers. Hosts authorize review decisions and supply evidence.
+
+## Chapter 10 · Integration contracts
+
+The [original audit](CHAPTER-10-AUDIT.md) reproduced three failures through the installed dependency. [Chapter 10](CHAPTER-10.md) keeps the five modules and verifies the following changes.
+
+- Join a compatible host transaction for start. A callback after commit could lose submissions on a crash. Other commands retain their independent commits pending Chapter 11.
+- Track unknown effects durably. Safe replay and certainty of delivery are separate facts. A later refusal cannot disprove a previous charge.
+- Match a blocked operation and validate the Java result before changing state. The host still authorizes the operator and verifies evidence.
+- Expose ChronosClient, ManualDriver and WorkflowOperator on the same bean. Separate schema ownership from worker startup. [Chapter 10.5](CHAPTER-10-5.md) lists the pre-release API changes.

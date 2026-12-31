@@ -1,12 +1,14 @@
 # Chapter 2 · Why did we create five Maven modules?
 
+In the examples, `client` is the application’s `ChronosClient` and `driver` is the [ManualDriver](../chronos-core/src/main/java/dev/chronos/api/ManualDriver.java). Spring supplies both through the same engine bean.
+
 We want a developer to add **one dependency** to a Spring application. Inside Chronos, we want to change a retry rule without starting Spring or PostgreSQL. We used Maven modules to make both possible.
 
 A module is a group of code with its own build file and dependencies. All five modules run inside the same application. You deploy one Spring Boot app.
 
 ## What did we put where?
 
-Follow a single call to `chronos.tick(id)` through the project we have today.
+Follow a single call to `driver.tick(id)` through the project we have today.
 
 | Module | Job in that call |
 |---|---|
@@ -29,7 +31,7 @@ Open the [root POM](../pom.xml). A POM is Maven's project description. The group
 The root now builds a project description. Its two jobs are easy to confuse.
 
 - **Aggregation** · The root lists five paths in `<modules>`. One command builds them together.
-- **Inheritance** · Each child names `chronos-parent` in `<parent>`. This gives it the shared version, Java 25 settings and build defaults inherited from Spring Boot 4.1.1.
+- **Inheritance** · Each child names `chronos-parent` in `<parent>`. This gives it the shared version, Java 21 settings and build defaults inherited from Spring Boot 4.1.1.
 
 The root can do both jobs. To see the difference, compare the root's module list with the parent block in `chronos-core/pom.xml`.
 

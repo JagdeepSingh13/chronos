@@ -55,7 +55,7 @@ A lease gives a worker permission to finish a task until a deadline. A **heartbe
 
 `TaskWorker.run` schedules heartbeats separately so a busy handler cannot occupy the thread needed to renew its own lease. It then calls the same [client.execute](../chronos-engine/src/main/java/dev/chronos/engine/DefaultChronosClient.java) used by manual ticks. A `finally` block cancels the heartbeat when execution ends.
 
-[JdbcWorkflowStore.renew](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java) checks the task, owner, generation, attempt and deadline. Only a matching live lease can move forward. A heartbeat changes neither the run revision nor the event history. If ownership changes, the old worker cannot renew or commit. A temporary database error leaves the next heartbeat free to try again.
+[TaskLeases.renew](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/TaskLeases.java) checks the task, owner, generation, attempt and deadline. Only a matching live lease can move forward. A heartbeat changes neither the run revision nor the event history. If ownership changes, the old worker cannot renew or commit. A temporary database error leaves the next heartbeat free to try again.
 
 Chronos releases its claim transaction before calling Java. A step using its own `@Transactional` may still use a connection. Leave enough pool capacity for application requests, renewals and result writes.
 
@@ -90,10 +90,9 @@ All settings use the `chronos.worker` prefix. See [WorkerProperties](../chronos-
 | `concurrency` | `2` | Maximum simultaneous background handlers per worker. Manual ticks run separately. |
 | `poll-interval` | `500ms` | Pause after an empty or failed poll. |
 | `lease-duration` | `5m` | Lifetime of a JDBC claim, including manual claims. Only worker claims get heartbeats. |
-| `heartbeat-interval` | `1m` | Time between renewals. Set it to at most half the lease duration. |
-| `shutdown-grace` | `20s` | Maximum wait for active slots before interrupting them. |
-| `migrate` | `true` | When enabled, the worker’s default JDBC setup runs Flyway before polling. |
 
-Flyway may need an extra connection during startup. If migrations are managed separately, apply them before starting the context and set `chronos.worker.migrate=false`. Custom stores must implement `WorkflowStore.renew`.
+The worker renews every third of the lease. With a five-minute lease it tries after 100 seconds, leaving time to recover from a missed renewal. Set a lease of at least 3 ms so the interval is at least 1 ms. On shutdown the worker gives active attempts 20 seconds to finish before requesting interruption.
+
+The default JDBC store runs Flyway at startup, which may require an extra connection. To manage migrations separately, apply them before startup and set `chronos.schema.initialize=false`. Chronos checks schema readiness even in manual mode.
 
 [Previous · Spring annotations](CHAPTER-06-5.md) · [Code map](CODE-MAP.md) · [Roadmap](ROADMAP.md)

@@ -164,7 +164,8 @@ class RecoveryTest {
         assertEquals(old.context().operationId(), retry.context().operationId());
         assertEquals(2, retry.context().attempt());
         var busy = new StepOutcome.Failure("B", "busy", StepOutcome.Kind.TRANSIENT);
-        assertEquals(WorkflowStatus.FAILED, next.finish(retry, busy).status());
+        // The refusal only describes attempt two. Attempt one lost its lease.
+        assertEquals(WorkflowStatus.REVIEW, next.finish(retry, busy).status());
     }
 
     @Test

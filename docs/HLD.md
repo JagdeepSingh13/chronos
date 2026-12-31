@@ -1,16 +1,16 @@
-# Chronos · Chapter 1 · High-level design
+# Chronos · High-level design
 
 [Requirements](REQUIREMENTS.md) · [Roadmap](ROADMAP.md) · [Low-level design](LLD.md) · [Design decisions](DECISIONS.md)
 
-**Design target for v1.** Today the Java prototype pins versioned plans, checks typed outcomes, enters waits and discovers definitions in Spring Boot. [Chapter 5](CHAPTER-05.md) adds caller-driven Spring activity execution with PostgreSQL result handoff. [Chapter 6](CHAPTER-06.md) adds queue-wide selection with `tickNext()`. [Chapter 6.5](CHAPTER-06-5.md) translates annotated Spring beans into the same plans and handlers. [Chapter 7](CHAPTER-07.md) adds optional background execution and renewal of active leases. [Chapter 8](CHAPTER-08.md) recovers expired leases for explicitly repeat-safe steps and parks unknown outcomes for review. [Chapter 8.5](CHAPTER-08-5.md) commits local Spring JDBC effects with their receipts and caches successful responses from external providers. [Chapter 9](CHAPTER-09.md) adds durable signals and timers, cancellation, reverse cleanup and review decisions.
+**Current baseline** · Embedded Spring Boot, five Maven modules and PostgreSQL. [Chapter 10](CHAPTER-10.md) verifies host transaction participation, external effect uncertainty and typed resolution in a separate consumer.
 
-[Current implementation and source links](CODE-MAP.md). The sections below describe the longer-term target.
+[Follow the code](CODE-MAP.md) · [Worker](CHAPTER-07.md) · [Recovery](CHAPTER-08.md) · [Receipts](CHAPTER-08-5.md) · [Long-running workflows](CHAPTER-09.md)
 
 ## 1. Start with the problem
 
 Imagine a Java method that calls A, then B, then C. The JVM knows which instruction to run next while the method is alive. Kill the process and that position disappears. Starting the method again from the top could repeat work.
 
-Chronos will let a host describe those calls as **named steps**. At each boundary it will save which steps succeeded and what should happen next. On restart a worker can read the next task. Recovery happens at step boundaries. An interrupted Java method starts again at its entry point.
+Chronos lets a host describe those calls as **named steps**. At each boundary it saves which steps succeeded and what should happen next. On restart a worker can read the next task. Recovery happens at step boundaries. An interrupted Java method starts again at its entry point.
 
 | Word | Meaning in this design | For our trace |
 |---|---|---|
@@ -41,42 +41,60 @@ The host owns authentication, authorization, business rules, database access cre
 - A committed start survives loss of the application process, assuming the database preserves the commit. Database backup, failover and disaster recovery belong to the host.
 - Bound worker concurrency, payload sizes and retry counts. Avoid network calls while a database transaction is open. Measure performance before publishing throughput or latency claims.
 
-## 3. Where the pieces live
+## 3. Where the pieces live today
 
 ```mermaid
 flowchart TD
-    subgraph J["Host application · one JVM per replica"]
-        H["Host code"] --> C["ChronosClient"]
-        C --> R["Versioned definition registry"]
-        C --> S["Run coordinator"]
-        W["Worker loop"] --> S
-        W --> R
-        W --> A["Host activity handler"]
-        A -->|outcome| W
-        T["Timer and signal processing"] --> S
-        S --> P["Pure transition rules"]
-        S --> JDB["Spring JDBC storage"]
+    subgraph Host["Spring Boot application"]
+        B["ChronosAutoConfiguration"] --> D["AnnotatedWorkflows"]
+        D --> R["WorkflowRegistry"]
+        D --> M["MethodActivity"]
+        H["Application service"] --> C["ChronosClient / DefaultChronosClient"]
+        W["ChronosWorker / TaskWorker"] -->|claim, execute, renew| C
+        C --> R
+        C -->|invoke after claim commits| M
+        M --> F["Spring workflow bean"]
+        M --> I["JdbcIdempotency"]
+        C -->|WorkflowStore| J["JdbcWorkflowStore"]
+        J --> R
+        J --> P["WorkflowRun decisions"]
+        J --> T["WaitInbox"]
     end
-    JDB --> DB[("Shared PostgreSQL")]
-    A --> E["External service, if needed"]
+    J --> DB[("PostgreSQL")]
+    I --> DB
+    T --> DB
+    F -->|participating JDBC writes| DB
+    F -->|operation ID| E["External receiver"]
 ```
 
-Read the picture in two passes. First follow the host through the client to storage. That path accepts work. Then follow the worker through the coordinator to claim work, out to the handler, and back to the coordinator to commit the outcome. The caller can disconnect between the two passes.
+**Submission** · The client resolves a pinned plan and calls the store. The store commits the snapshot, event and first task or wait. A standalone start commits immediately. When a compatible host transaction is active its commit controls visibility.
 
-| Component | Responsibility | Deliberate boundary |
-|---|---|---|
-| Boot integration | Discover beans, validate configuration and manage threads | No business decisions |
-| Registry | Resolve a pinned plan and compatible handler names | No per-run cursor |
-| Client | Start, inspect, signal and request cancellation | No handler invocation |
-| Coordinator | Lock current records, call rules and commit changes together | No remote I/O |
-| Transition rules | Decide the next snapshot and required work from current state and input | No SQL, Spring or system clock |
-| Worker | Claim, invoke, renew lease and report outcome | Never advance the cursor directly |
-| JDBC adapter | Store runs, tasks, waits, signals and events under one transaction | No independent commits inside repositories |
+**Execution** · Manual ticks and background workers share the same client execution path. The JDBC store owns each short claim and finish transaction. It calls pure transition rules and processes due waits. The method adapter invokes the Spring bean between those commits. A protected JDBC step has its own receipt transaction. The host handles authorization and remote provider contracts.
+
+### Integration boundary · Chapter 10
+
+```mermaid
+flowchart LR
+    App["Host application"] --> API["Application client"]
+    Ops["Authorized operator"] --> Review["Review API and typed result validation"]
+    Driver["Worker or manual driver"] --> Exec["Shared execution path"]
+    API --> Submit["Start in compatible host transaction"]
+    Business["Host business write"] --> Unit["One Spring JDBC commit"]
+    Submit --> Unit
+    Unit --> DB[("PostgreSQL")]
+    Review --> Store["Guarded store commands"]
+    Exec --> Store
+    Store --> DB
+```
+
+**Current contract** · A business write and a start on the same supported Spring JDBC transaction become visible together. A rollback removes both. A standalone start still opens its own transaction. Workers continue to claim committed tasks independently. Unresolved external effects enter review before compensation. The operator path validates the actual blocked step's result before it can release dependent work.
+
+Spring exposes one engine through three interfaces. Applications submit and query through `ChronosClient`. Manual execution uses `ManualDriver`. Authorized review uses `WorkflowOperator`. The host verifies permissions and evidence. Schema initialization runs before the store is available, independently of background polling.
 
 ## 4. Follow R17 from submission to completion
 
-1. **Register.** At startup the host supplies D v1 and its handlers. Every replica checks that names are unique and handlers exist.
-2. **Start.** The client resolves D v1. One transaction writes R17 at index 0, the start event and task A. The client returns R17. A repeated start with the same key and matching request returns R17 again.
+1. **Register.** At startup the host supplies D v1 and its handlers. The registry rejects duplicate keys. The client checks handler availability on start and filters runnable keys for polling.
+2. **Start.** The client resolves D v1. One transaction writes R17 at index 0, the start event and task A. An enlisted start becomes visible only after host commit. The client returns R17. A repeated start with the same key and matching request returns R17 again.
 3. **Claim.** A worker briefly locks the ready work, records ownership and commits. Other workers can claim other runs.
 4. **Execute.** The worker invokes A outside that transaction. It passes input, earlier results and a stable operation ID.
 5. **Advance.** One transaction verifies ownership, records A’s result, advances the cursor to 1, appends history and creates B. If the commit fails, none of those updates becomes visible.
@@ -115,7 +133,7 @@ Two identifiers solve different problems. **Generation changes** on every claim 
 | Situation | Design response |
 |---|---|
 | Temporary handler failure | Store the next eligible time and release the worker. Retry the same task within its budget. |
-| Permanent failure or exhausted declared transient retries | Keep the cursor at the unfinished step. Fail or start configured compensation. |
+| Confirmed failure or exhausted refusals without earlier uncertainty | Keep the cursor at the unfinished step. Fail or start configured compensation. |
 | Wait for approval | Persist a wait and release the thread. A matching signal or due deadline may resolve it once. |
 | Cancellation during a call | Stop scheduling new forward work. Resolve the in-flight result before deciding what needs compensation. |
 | Corrective action fails | Retry the corrective task within its policy, then park for review. |

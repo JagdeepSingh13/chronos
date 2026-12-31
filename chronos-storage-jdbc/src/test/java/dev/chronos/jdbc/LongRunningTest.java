@@ -28,6 +28,11 @@ class LongRunningTest {
     private final WorkflowDefinition plan = new WorkflowDefinition(key, List.of(a, b, gate));
     private JdbcWorkflowStore store = open(plan);
 
+    private void resolve(UUID id, ReviewDecision decision) {
+        var target = store.reviewTarget(id).orElseThrow(IllegalStateException::new);
+        store.resolve(id, decision, target.task());
+    }
+
     @BeforeAll
     static void migrate() { ChronosSchema.migrate(source); }
 
@@ -129,14 +134,18 @@ class LongRunningTest {
         assertEquals(REVIEW, review.status());
         var decision = new ReviewDecision(review.revision(), "ops", "ledger 123",
                 ReviewDecision.Result.CONFIRMED_SUCCESS, Map.of("receipt", "123"));
-        store.resolve(id, decision);
-        assertThrows(IllegalStateException.class, () -> store.resolve(id, decision));
+        resolve(id, decision);
+        assertThrows(IllegalStateException.class, () -> resolve(id, decision));
         var undo = store.reserve(id).orElseThrow();
         var blocked = store.finish(undo, new Failure("undoA", "unavailable"));
         assertEquals(REVIEW, blocked.status());
-        assertThrows(IllegalArgumentException.class, () -> store.resolve(id, new ReviewDecision(blocked.revision(),
+        var target = store.reviewTarget(id).orElseThrow().task();
+        assertEquals("undoA", target.stepId());
+        assertEquals(WorkflowOperator.Direction.COMPENSATE, target.direction());
+        assertEquals(undo.context().operationId(), target.operationId());
+        assertThrows(IllegalArgumentException.class, () -> resolve(id, new ReviewDecision(blocked.revision(),
                 "ops", "not reversed", ReviewDecision.Result.CONFIRMED_NO_EFFECT, Map.of())));
-        store.resolve(id, new ReviewDecision(blocked.revision(), "ops", "manual refund",
+        resolve(id, new ReviewDecision(blocked.revision(), "ops", "manual refund",
                 ReviewDecision.Result.CONFIRMED_SUCCESS, Map.of()));
         assertEquals(CANCELLED, store.find(id).orElseThrow().status());
         assertEquals("manual refund", store.history(id, -1, 20).getLast().detail().get("evidence"));
@@ -158,7 +167,7 @@ class LongRunningTest {
         store.cancel(id, "stop");
         var run = store.find(id).orElseThrow();
         assertEquals(REVIEW, run.status());
-        store.resolve(id, new ReviewDecision(run.revision(), "operator", "No record at provider",
+        resolve(id, new ReviewDecision(run.revision(), "operator", "No record at provider",
                 ReviewDecision.Result.CONFIRMED_NO_EFFECT, Map.of()));
         assertEquals(CANCELLED, store.find(id).orElseThrow().status());
     }
@@ -174,6 +183,34 @@ class LongRunningTest {
         var done = succeed(id, "undoA");
         assertEquals(FAILED, done.status());
         assertEquals("declined", done.failureReason().orElseThrow());
+    }
+
+    @Test
+    void lostReplySurvivesRestartAndARefusedRetryCannotTriggerCleanup() {
+        var id = start();
+        succeed(id, "A");
+        var original = store.reserve(id).orElseThrow();
+        store.finish(original, new Failure("B", "reply lost", Kind.RETRYABLE_UNKNOWN));
+        store = open(plan);
+        var retry = store.reserve(id).orElseThrow();
+        assertEquals(original.context().operationId(), retry.context().operationId());
+        assertEquals(REVIEW, store.finish(retry, new Failure("B", "refused", Kind.TRANSIENT)).status());
+        assertTrue(store.reserve(id).isEmpty());
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM chronos.workflow_task WHERE run_id=? AND direction='COMPENSATE'",
+                Integer.class, id));
+    }
+
+    @Test
+    void reviewOfFailedCorrectionPreservesTheOriginalFailure() {
+        var id = start();
+        succeed(id, "A");
+        store.finish(store.reserve(id).orElseThrow(), new Failure("B", "declined"));
+        store.finish(store.reserve(id).orElseThrow(), new Failure("undoA", "refund unavailable"));
+        var task = store.reviewTarget(id).orElseThrow().task();
+        assertEquals("declined", task.originalFailure().orElseThrow());
+        resolve(id, new ReviewDecision(task.revision(), "ops", "manual refund",
+                ReviewDecision.Result.CONFIRMED_SUCCESS, Map.of()));
+        assertEquals("declined", store.find(id).orElseThrow().failureReason().orElseThrow());
     }
 
     @Test

@@ -44,11 +44,12 @@ Do not use the attempt number or generate a new UUID on each call. Omit `@Idempo
 
 ## 3 · Decide whether to retry
 
-[WorkflowRun.leaseExpired](../chronos-core/src/main/java/dev/chronos/core/WorkflowRun.java) applies the recovery rule. [JdbcWorkflowStore.recoverExpired](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java) locks the run, rechecks expiry under the task lock and saves the decision with its history event.
+[WorkflowRun.leaseExpired](../chronos-core/src/main/java/dev/chronos/core/WorkflowRun.java) applies the recovery rule. [JdbcWorkflowStore.recoverExpired](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java) runs under the run lock, asks [TaskLeases.lockExpired](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/TaskLeases.java) to recheck expiry under the task lock and saves the decision with its history event.
 
 | Evidence | Attempts left | Budget exhausted |
 |---|---|---|
-| Handler explicitly reported a safe transient failure | Schedule retry | FAILED |
+| Confirmed refusal with no prior uncertainty | Schedule retry | Failure policy |
+| Retryable lost reply in EXTERNAL mode | Schedule retry | REVIEW under [Chapter 10](CHAPTER-10.md) |
 | Lease expired and replay is safe | Schedule retry | REVIEW |
 | Lease expired and replay safety is unknown | REVIEW | REVIEW |
 | Unexpected runtime exception | REVIEW | REVIEW |
@@ -83,6 +84,6 @@ Keep remote calls outside this callback. A PostgreSQL rollback cannot undo an HT
 
 ## Upgrading from Chapter 7
 
-Apply the [V2 migration](../chronos-storage-jdbc/src/main/resources/chronos/migration/V2__crash_recovery.sql) before polling. The default enabled worker runs Flyway automatically. Otherwise call `ChronosSchema.migrate(dataSource)` during startup. Existing tasks default to unsafe. Both the stored task and the loaded plan must permit replay. Use a new workflow version when changing the receiver contract.
+Apply the [V2 migration](../chronos-storage-jdbc/src/main/resources/chronos/migration/V2__crash_recovery.sql) before polling. The default JDBC store runs Flyway at startup unless the host sets `chronos.schema.initialize=false`. Existing tasks default to unsafe. Both the stored task and the loaded plan must permit replay. Use a new workflow version when changing the receiver contract.
 
 [Previous · Worker runtime](CHAPTER-07.md) · [Next · Automatic idempotency](CHAPTER-08-5.md) · [Roadmap](ROADMAP.md)

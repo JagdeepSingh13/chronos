@@ -33,7 +33,7 @@ public void ship(Order order, ActivityContext ctx) {
 The application's authenticated approval endpoint submits a signal, a message addressed to one run.
 
 ```java
-chronos.signal(runId, "approved", "event-71", Map.of("by", "Alice"));
+chronos.deliver(runId, "approved", "event-71", Map.of("by", "Alice"));
 ```
 
 - `approved` selects the wait. `approval` is its step ID, used to read the payload.
@@ -73,18 +73,18 @@ When cleanup finishes, the stored target determines whether the run ends in CANC
 
 **Version compatibility.** [Migration V3](../chronos-storage-jdbc/src/main/resources/chronos/migration/V3__long_running.sql) adds a plan snapshot to new runs. Workers match name, version and plan structure before claiming work. A different deployment skips incompatible runs so an older compatible worker can still serve them. Direct access with an incompatible definition fails. Restore the original version to resume. Older rows have only name and version. Changes to method bodies or DTO internals still require developer judgment and a new version when incompatible.
 
-**Operator review.** Verify the effect with the receiver first. Only an authorized host service should call `resolve`. Here the provider confirmed the call had no effect.
+**Operator review.** Verify the effect with the receiver first. Inject `WorkflowOperator` as `operator` only in an authorized host service. Here the provider confirmed the call had no effect.
 
 ```java
 var run = chronos.inspect(runId).orElseThrow();
-chronos.resolve(runId, new ReviewDecision(run.revision(), operatorId,
+operator.resolve(runId, new ReviewDecision(run.revision(), operatorId,
         "Provider case 247, no charge", ReviewDecision.Result.CONFIRMED_NO_EFFECT, Map.of()));
 ```
 
-A confirmed absence ends forward work and cleans up earlier successes. For `CONFIRMED_SUCCESS`, supply the original output, using an empty map for void or the stored `json` envelope for typed results. A blocked correction requires confirmed completion. The host authenticates the operator and verifies the evidence and output. Chronos rejects stale revisions and saves operator, evidence and decision in `history(...).detail()`. Keep secrets out of evidence.
+A confirmed absence ends forward work and cleans up earlier successes. For `CONFIRMED_SUCCESS`, supply the original output, using an empty map for void or the stored `json` envelope for typed results. A blocked correction requires confirmed completion. The host authenticates the operator and verifies the evidence. [Chapter 10](CHAPTER-10.md) adds typed confirmSuccess and rejects incompatible results. Chronos rejects stale revisions and saves operator, evidence and decision in `history(...).detail()`. Keep secrets out of evidence.
 
 ## Run it
 
 Run `./db trace approval`. [LongWorkflowTest](../chronos-spring-boot-starter/src/test/java/dev/chronos/LongWorkflowTest.java) closes Spring during a wait, reopens it, submits the same approval twice and verifies one shipment step. A second order cancels and releases its original hold. [LongRunningTest](../chronos-storage-jdbc/src/test/java/dev/chronos/jdbc/LongRunningTest.java) exercises deadline races, cleanup recovery and review against PostgreSQL.
 
-[Previous · Automatic idempotency](CHAPTER-08-5.md) · [Roadmap](ROADMAP.md)
+[Previous · Automatic idempotency](CHAPTER-08-5.md) · [Next · Integration audit](CHAPTER-10.md) · [Roadmap](ROADMAP.md)

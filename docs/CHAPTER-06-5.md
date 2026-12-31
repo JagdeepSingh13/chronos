@@ -38,18 +38,18 @@ Use the same concrete input type as the first parameter of every step. Return a 
 
 ## 2 · Start a run
 
-Inject `ChronosClient`. These calls follow the [integration test](../chronos-spring-boot-starter/src/test/java/dev/chronos/AnnotatedWorkflowTest.java).
+Inject `ChronosClient` as `chronos` and `ManualDriver` as `driver`. These calls follow the [integration test](../chronos-spring-boot-starter/src/test/java/dev/chronos/AnnotatedWorkflowTest.java).
 
 ```java
 var order = new Order("O-42", 3);
 var id = chronos.start(OrderWorkflow.class, order.id(), order);
-chronos.tick(id);  // quote saves 750 cents
-chronos.tick(id);  // issue reports busy, retry scheduled
-chronos.tick(id);  // issue succeeds
+driver.tick(id);  // quote saves 750 cents
+driver.tick(id);  // issue reports busy, retry scheduled
+driver.tick(id);  // issue succeeds
 var receipt = chronos.output(id, "issue", Receipt.class).orElseThrow();
 ```
 
-Use a stable business key when requests may repeat. The same key and input return the same run ID. The shorter `start(OrderWorkflow.class, order)` starts a fresh run every time. Starting saves work. In manual mode a caller drives execution with `tick(id)` or `tickNext()`. [Chapter 7](CHAPTER-07.md) automates this loop.
+Use a stable business key when requests may repeat. The same key and input return the same run ID. The explicit `startFresh(OrderWorkflow.class, order)` starts a fresh run every time. Starting saves work. In manual mode a caller drives execution with `tick(id)` or `tickNext()`. [Chapter 7](CHAPTER-07.md) automates this loop.
 
 ## 3 · How does an annotation become executable code?
 
@@ -82,7 +82,7 @@ We verified this by closing and reopening the Spring context in the same JVM. Th
 
 ## 5 · Use it in a host application
 
-- Run `mvn install` from the Chronos root and add `dev.chronos:chronos-spring-boot-starter:0.1.0-SNAPSHOT` to the host. For this manual example, configure its PostgreSQL DataSource and call `ChronosSchema.migrate(dataSource)` before using the client.
+- Run `mvn install` from the Chronos root and add `dev.chronos:chronos-spring-boot-starter:0.1.0-SNAPSHOT` to the host. For this manual example, configure its PostgreSQL DataSource. The starter prepares the schema at startup.
 - Place the workflow under the application's component scan. Import annotations from `dev.chronos.boot` and the client and retry exception from `dev.chronos.api`. The starter discovers the configuration. `@EnableChronos` also supports explicit import.
 - Use public synchronous instance methods. Top-level generic types, primitive method signatures and asynchronous steps are unsupported. The encoded map is limited to 64 KiB. Give renamed methods stable IDs and bump the workflow version when the plan or payload changes incompatibly.
 - Throw `RetryableStepException` only when repeating the work is safe. Other runtime exceptions lead to REVIEW. Reuse `context.operationId()` when the receiver accepts an idempotency key.

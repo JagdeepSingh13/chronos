@@ -79,6 +79,11 @@ const sources={
   "WorkerProperties": "chronos-spring-boot-autoconfigure/src/main/java/dev/chronos/boot/worker/WorkerProperties.java",
   "Starter": "chronos-spring-boot-starter/pom.xml",
   "Imports": "chronos-spring-boot-autoconfigure/src/main/resources/META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports",
+  "V3": "chronos-storage-jdbc/src/main/resources/chronos/migration/V3__long_running.sql",
+  "V4": "chronos-storage-jdbc/src/main/resources/chronos/migration/V4__effect_certainty.sql",
+  "ManualDriver": "chronos-core/src/main/java/dev/chronos/api/ManualDriver.java",
+  "WorkflowOperator": "chronos-core/src/main/java/dev/chronos/api/WorkflowOperator.java",
+  "TaskLeases": "chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/TaskLeases.java",
   "V1": "chronos-storage-jdbc/src/main/resources/chronos/migration/V1__workflow_storage.sql",
   "V2": "chronos-storage-jdbc/src/main/resources/chronos/migration/V2__crash_recovery.sql"
 };
@@ -93,12 +98,12 @@ node('starter','starter','Spring Boot starter','Dependencies + Boot discovery','
 node('config','boot','ChronosAutoConfiguration','Bean factories · default JDBC setup','ChronosAutoConfiguration EnableChronos Imports','Boot processes this configuration after DataSource auto-configuration. Spring resolves the parameters of each @Bean method.',
 'annotatedWorkflows(beans, receipts)|Creates the scanner even when no receipt helper is available.',
 'workflowRegistry(definitions, annotated)|Combines discovered plans with explicit WorkflowDefinition beans unless the host supplies a registry.',
-'workflowStore(source, registry, settings)|Needs one candidate DataSource and no existing WorkflowStore. The same DataSource condition governs the default JdbcIdempotency helper.',
+'workflowStore(source, registry, settings, schema)|Needs one candidate DataSource and no existing WorkflowStore. The same DataSource condition governs the default JdbcIdempotency helper.',
 'chronosClient(store, registry, activities, annotated)|Requires a store and no host ChronosClient. Merges method wrappers with ordered Activity beans. The last constructor argument is the codec.',
 'chronosWorker(client, settings)|Requires an enabled worker, a DefaultChronosClient and no existing ChronosWorker.')
 node('props','worker','WorkerProperties','chronos.worker.*','WorkerProperties','Spring binds configuration before starting the worker. The default store also reads the lease duration in manual mode.',
-'Defaults|enabled false · migrate true · concurrency 2 · poll every 500 ms · lease 5 min · heartbeat 1 min · shutdown grace 20 s.',
-'Validation|Positive concurrency and poll interval. Heartbeats must be at least 1 ms and at most half the lease. Shutdown grace cannot be negative.')
+'Defaults|enabled false · concurrency 2 · poll every 500 ms · lease 5 min.',
+'Validation|Positive concurrency and poll interval. Lease at least 3 ms. Heartbeats run every third of the lease. Shutdown allows 20 seconds.')
 node('worker','worker','ChronosWorker','SmartLifecycle · optional','ChronosWorker WorkerProperties','Spring starts this bean after initialization when chronos.worker.enabled is true.',
 'start()|Creates TaskWorker with the default client, concurrency, poll interval and heartbeat interval.',
 'stop()|Calls worker.shutdown(shutdownGrace) before the DataSource closes.')
@@ -140,9 +145,9 @@ node('registry','core','WorkflowRegistry','WorkflowKey → WorkflowDefinition','
 'runnableKeys(handlerNames)|The client caches keys with all required call handlers present. Workers poll only those versions.',
 'validate(key, handlerNames)|Checks the requested plan and its handler names before start.',
 'find(key)|JdbcWorkflowStore resolves the definition when creating or reconstructing a run. Missing versions cannot be restored.')
-node('api','api','ChronosClient','Interface · application entry point','ChronosClient StartRequest','The application injects this interface from chronos-core. The default Spring bean is DefaultChronosClient.',
-'start(...) → UUID|Pass a StartRequest, or a workflow class and input with an optional business key. The two-argument overload generates a fresh key.',
-'tick(id) / tickNext()|Execute at most one due step for a run or across supported plans. Return Optional<RunView>.',
+node('api','api','ChronosClient','Interface · application entry point','ChronosClient StartRequest ManualDriver WorkflowOperator','The application injects this interface from chronos-core. The default Spring bean is DefaultChronosClient.',
+'start(...) → UUID|Pass a StartRequest or a workflow class, stable key and input. Use startFresh for a new run on every call.',
+'deliver / cancel|Deliver a signal or request cancellation. Use ManualDriver for ticks and WorkflowOperator for review.',
 'inspect / history / output|Read a RunView, a page of RunEvent records, or an optional typed result.')
 node('client','engine','DefaultChronosClient','Implements ChronosClient','DefaultChronosClient ChronosClient','The engine coordinates four collaborators. Its constructor receives a WorkflowStore, WorkflowRegistry, list of Activity implementations and WorkflowCodec.',
 'new DefaultChronosClient(...)|Indexes activities by name, rejects duplicate or blank handlers and computes supported keys via the registry.',
@@ -166,11 +171,11 @@ node('store','engine','WorkflowStore','Interface · persistence boundary','Workf
 'start / find / output / history|Create a run, read a snapshot, retrieve one successful result or page through the event stream.',
 'reserve(id) / reserveNext(keys)|Return Optional<Invocation>. The claim transaction completes before the engine calls Java.',
 'renew / finish|Renew a lease or commit an outcome. finish returns the updated WorkflowRun.')
-node('jdbc','jdbc','JdbcWorkflowStore','Implements WorkflowStore','JdbcWorkflowStore WorkflowStore','Uses JDBC templates, the registry and short transactions. Each claim and finish is a separate database transaction.',
+node('jdbc','jdbc','JdbcWorkflowStore','Implements WorkflowStore','JdbcWorkflowStore WorkflowStore TaskLeases','Uses JDBC templates, the registry and short transactions. Each claim and finish is a separate database transaction.',
 'start(request)|Inserts the run, WORKFLOW_STARTED event and first task or wait atomically. A matching duplicate returns the existing UUID. Conflicting input or version fails.',
 'reserveLocked(run)|Claims due work, recovers expired leases when needed, loads previous outputs and returns an Invocation. reserveNext uses SKIP LOCKED.',
 'finish → commit|Locks the run, checks revision, calls run.apply(), saves state, updates the task and writes history. Success schedules the next step.',
-'updateTask(...)|Checks owner, generation, attempt and unexpired lease. Losing ownership rolls back the write. Payloads are capped at 64 KiB.',
+'TaskLeases.finish(...)|Checks owner, generation, attempt and unexpired lease. Losing ownership rolls back the write. Payloads are capped at 64 KiB.',
 'snapshot(row)|Uses registry.find(key) to reattach the in-memory definition to the stored position.')
 node('run','core','WorkflowRun','Immutable state + transition rules','WorkflowRun WorkflowStatus RetryPolicy','The store reconstructs a run from the plan, ID, nextIndex, revision, status and failure reason. Core methods return new snapshots.',
 'apply(success, attempt)|Advance one position. The next status is ACTIVE for a call, WAITING for a wait or COMPLETED at the end.',
@@ -183,15 +188,15 @@ node('once','jdbc','JdbcIdempotency','Optional · operation receipts','JdbcIdemp
 'once(...) · JDBC|The participating business writes and receipt share a local transaction. A rollback removes partial writes.',
 'external(...) · EXTERNAL|Checks for a receipt, invokes the remote operation outside the transaction, then records the result. The receiver must deduplicate the operation ID.',
 'Separate from finish()|A receipt can survive a crash before the run advances. Replay also requires available attempts.')
-node('db','db','PostgreSQL','chronos schema · durable state','V1 V2','The database holds execution state and payloads. The application rebuilds plans, handlers and class bindings on startup.',
+node('db','db','PostgreSQL','chronos schema · durable state','V1 V2 V3 V4','The database holds execution state and payloads. The application rebuilds plans, handlers and class bindings on startup.',
 'workflow_run|Workflow name, version, business key, input, current position, revision, status and failure.',
 'workflow_task|One task per scheduled call with availability, attempt, lease, generation, idempotency and output.',
 'run_event|Ordered run history. Sequence zero records start. Claim and outcome writes append events.',
 'operation_receipt|Saved result and request identity for protected operations.',
-'workflow_wait / run_signal|The migration defines both tables. schedule() inserts waits. WorkflowStore currently exposes no signal delivery method.')
-node('schema','jdbc','ChronosSchema','Flyway · V1 and V2','ChronosSchema V1 V2','migrate(DataSource) configures Flyway for the chronos schema and classpath:chronos/migration.',
-'Automatic|The default store factory calls migrate when both worker.enabled and worker.migrate are true.',
-'Manual|Apply migrations before first use if the worker is disabled or migrations are managed separately.')
+'workflow_wait / run_signal|The migration defines both tables. schedule() inserts waits. WaitInbox records deliveries and matches them to waits.')
+node('schema','jdbc','ChronosSchema','Flyway · V1 through V4','ChronosSchema V1 V2 V3 V4','migrate(DataSource) configures Flyway for the chronos schema and classpath:chronos/migration.',
+'Automatic|The default JDBC store applies pending migrations at startup, including manual mode.',
+'Host managed|Set chronos.schema.initialize=false to check readiness without applying migrations.')
 node('bean','host','Spring workflow bean','Application-owned methods','Workflow Step FromStep','Spring component scanning instantiates the @Workflow class and injects its dependencies. Chronos stores a reference to the bean in each wrapper.',
 'ReflectionUtils.invokeMethod|MethodActivity calls the actual bean with decoded Java arguments. Spring proxies can still apply transaction advice.',
 'Result|A concrete synchronous result is encoded for later use. A void result becomes an empty map.')

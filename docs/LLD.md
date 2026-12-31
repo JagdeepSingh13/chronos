@@ -1,8 +1,8 @@
-# Chronos · Chapter 1 · Low-level design
+# Chronos · Low-level design
 
 [System overview](HLD.md) · [Roadmap](ROADMAP.md) · [Decisions](DECISIONS.md)
 
-This is an implementation contract for Chapters 2–12. Names and signatures below describe the target. Chapter 3 implements the [domain types and API contracts](CHAPTER-03.md). Storage uses immutable string maps. The [Spring annotation adapter](CHAPTER-06-5.md) stores each typed value as JSON under the json key and deserializes it using the method signature. The public API uses UUIDs, while the pure snapshot accepts string IDs. The store passes the UUID string when constructing a snapshot.
+This describes the current implementation. The [Chapter 10 walkthrough](CHAPTER-10.md) shows the verified integration contracts. Chapter 3 implements the [domain types and API contracts](CHAPTER-03.md). Storage uses immutable string maps. The [Spring annotation adapter](CHAPTER-06-5.md) stores each typed value as JSON under the json key and deserializes it using the method signature. The public API uses UUIDs, while the pure snapshot accepts string IDs. The store passes the UUID string when constructing a snapshot.
 
 ## 1. Start from the code we have
 
@@ -23,15 +23,15 @@ flowchart TD
     Engine --> Core[chronos-core]
 ```
 
-| Module | Proposed packages under dev.chronos | Main responsibilities |
+| Module | Packages under dev.chronos | Main responsibilities |
 |---|---|---|
 | core | core, api | WorkflowDefinition, StepSpec, WorkflowRun, StepOutcome, WorkflowRegistry, ChronosClient, Activity, RetryPolicy, pure transition rules |
-| engine | engine, engine.store | DefaultChronosClient, WorkflowCodec, RunCoordinator, TaskWorker, DueWaitProcessor, TransactionRunner and repository interfaces |
-| storage-jdbc | jdbc | SQL, row mapping, migrations and transaction implementation using one host DataSource |
+| engine | engine, engine.store | DefaultChronosClient, WorkflowCodec, TaskWorker and WorkflowStore |
+| storage-jdbc | jdbc | JdbcWorkflowStore owns transactions and scheduling. TaskLeases checks ownership. WaitInbox, JdbcIdempotency and ChronosSchema handle signals, receipts and migrations. |
 | spring-boot-autoconfigure | boot, boot.annotation, boot.workflow, boot.worker | ChronosAutoConfiguration, AnnotatedWorkflows, MethodActivity, typed settings, conditional default beans and SmartLifecycle worker control |
 | spring-boot-starter | dependency descriptor only | Pull in Boot integration, JDBC support and the PostgreSQL driver. Host supplies its database configuration. |
 
-The parent aggregates builds. No executable server or sample application. Lower layers never import Boot classes. Keep existing Java package names during the move where practical.
+The parent aggregates five modules. The [audit consumer](../integration-tests/starter-consumer/pom.xml) builds outside the reactor against installed artifacts. The core and engine have no Spring dependency.
 
 ## 3. Public API and internal contracts
 
@@ -41,13 +41,10 @@ Host code sees the client and activity types. SQL, locks and claim generations s
 interface ChronosClient {
     UUID start(StartRequest request);
     UUID start(Class<?> workflow, String businessKey, Object input);
-    UUID start(Class<?> workflow, Object input);
-    void signal(UUID runId, String signal, String deliveryId, Map<String,String> payload);
+    UUID startFresh(Class<?> workflow, Object input);
+    SignalDisposition deliver(UUID runId, String signal, String deliveryId, Map<String,String> payload);
     void cancel(UUID runId, String requestId);
-    void resolve(UUID runId, ReviewDecision decision);
     <T> Optional<T> output(UUID runId, String stepId, Class<T> type);
-    Optional<RunView> tick(UUID runId);
-    Optional<RunView> tickNext();
     Optional<RunView> inspect(UUID runId);
     List<RunEvent> history(UUID runId, long afterSequence, int limit);
 }
@@ -58,12 +55,23 @@ interface Activity {
 }
 ```
 
-- StartRequest contains a definition name, explicit version, business key and versioned input payload. Return the run ID only after the start is committed. Use a separate engine transaction. If the host must commit a business write and a start together, that needs an explicit integration contract outside v1.
-- StepSpec is either an activity step with a stable step ID, handler name, retry and timeout policy and optional corrective handler, or a wait step with a signal key, deadline and timeout policy. Validate names, references and bounded durations before accepting work.
+- StartRequest contains a definition name, explicit version, business key and versioned input payload. A standalone submission commits before returning. An enlisted submission returns a provisional ID until the host transaction commits.
+- StepSpec is either an activity step with a stable step ID, handler name, retry policy, binding description and optional corrective handler, or a wait step with a signal key, deadline and timeout policy. Validate names, references and bounded durations before accepting work.
 - ActivityContext provides run ID, step ID, attempt number, logical operation ID, input and read-only earlier outputs. Store small JSON values with schema versions. Keep handler behavior compatible with pinned plans.
-- A report wraps task ID, worker ID, generation and StepOutcome. A success carries an output. A failure carries a sanitized reason and a category such as transient, permanent or uncertain. Unknown remote outcome requires reconciliation unless repeat safety is established.
+- An Invocation carries a handler name, ActivityContext, revision and generation. The JDBC store checks its owner token when accepting the StepOutcome. A success carries an output. A failure carries a sanitized reason and a category such as transient, permanent or uncertain. Unknown remote outcome requires reconciliation unless repeat safety is established.
 - RunView exposes status, next index, current step if present, failure summary and revision. Missing run IDs yield an empty lookup. Unknown plan versions and conflicting idempotency keys are explicit errors.
-- Internally, a decision takes a locked snapshot, command, policy and an explicit time. It returns a new snapshot, event and zero or one next action. The coordinator applies these writes in one transaction. The pure decision never calls a handler.
+- The store checks database deadlines under lock, invokes WorkflowRun for the next immutable snapshot and persists the event and follow-up work. The pure decision never calls a handler.
+
+### Chapter 10 contracts
+
+| Boundary | Implementation |
+|---|---|
+| Submission | Check for an active Spring transaction. Use MANDATORY and validate participation on the selected DataSource. Otherwise use an independent READ COMMITTED transaction. The store still commits other commands and worker writes independently. |
+| Effect certainty | EXTERNAL retry requests default to RETRYABLE_UNKNOWN. Explicit refusals are TRANSIENT. A task remembers uncertainty across attempts via V4. Success or authorized resolution settles it. |
+| Review | Read the blocked task and match the pinned call or compensation. Validate typed output outside the write lock. Recheck revision, task UUID, direction, step and state inside the transaction. Store original failure separately during cleanup. |
+| Signals | ChronosClient.deliver returns BUFFERED, CONSUMED, LATE or DUPLICATE. Allow future signals during forward review. Never resume the run until review succeeds. |
+| Interfaces | DefaultChronosClient implements ChronosClient, ManualDriver and WorkflowOperator. TaskWorker calls the engine directly. TypedActivity validates operator-supplied Java results. |
+| Boot | SchemaProperties.initialize defaults to true. False checks readiness without DDL. WorkerProperties controls polling, slots and lease duration. The heartbeat is one third of the lease. |
 
 ## 4. State transitions
 
@@ -113,9 +121,9 @@ Plans and handler implementations live in the deployment. V3 stores a structural
 
 | Table | Fields and keys |
 |---|---|
-| workflow_run | id PK, name, definition_version, plan, business_key, input, status, next_index, revision, failure, terminal_target, created_at, updated_at. Unique (name, business_key) across versions. |
+| workflow_run | id PK, name, definition_version, plan, business_key, input, status, next_index, revision, failure, original_failure, terminal_target, created_at, updated_at. Unique (name, business_key) across versions. |
 | operation_receipt | operation_id PK, operation, input, output, created_at. The receiver commits local writes and the cached result together. |
-| workflow_task | id PK, run_id FK, step_index, step_id, direction, idempotent, state, available_at, attempt, owner, generation, lease_until, output, last_error. Unique (run_id, direction, step_index). Task ID is the stable operation ID. |
+| workflow_task | id PK, run_id FK, step_index, step_id, direction, idempotent, effect_unknown, state, available_at, attempt, owner, generation, lease_until, output, last_error. Unique (run_id, direction, step_index). Task ID is the stable operation ID. |
 | run_event | run_id FK, sequence, kind, task_id when relevant, attempt, request_id when relevant, detail, occurred_at. PK (run_id, sequence). Sequence equals the resulting run revision. |
 | workflow_wait | run_id FK, step_index, step_id, signal_key, due_at, state, consumed_delivery_id. PK (run_id, step_index). A timed sleep uses a deadline alone. |
 | run_signal | run_id FK, delivery_id, signal_key, payload, received_at, disposition. PK (run_id, delivery_id). A matching delivery may be consumed at most once. |
@@ -137,8 +145,8 @@ All operations that change a run acquire its row first, then its task or wait, t
 | Start | Validate definition and input. Insert by unique business key. On conflict compare version and stored JSONB input, return existing ID if equal or reject. Insert start event and initial task or wait together. |
 | Claim | Check run status and ready time or expired lease. Verify repeat safety and remaining budget. Set owner, new generation, lease expiry and increment attempt. Record the claim. |
 | Invoke | **Outside the claim transaction.** [Automatic idempotency](CHAPTER-08-5.md) wraps JDBC steps in an independent receipt transaction. External steps run between receipt lookup and result storage and require receiver deduplication. Resolve the handler, call it with stable task ID, and renew the lease for long work. A timeout cannot prove that a remote side effect stopped. |
-| Finish | Verify run position, direction, task state, owner, generation and unexpired lease. On success persist output, mark task succeeded, update run and append event. Insert the next task or wait in this same transaction unless terminal. |
-| Retry | On eligible failure store the reason and a bounded jittered delay, release ownership and preserve index and operation ID. Exhaustion follows failure policy. |
+| Finish | Verify revision, task identity, position, step ID, task state, owner, generation and unexpired lease. On success persist output, mark task succeeded, update run and append event. Insert the next task or wait in this same transaction unless terminal. |
+| Retry | On eligible failure store the reason and a bounded jittered delay, release ownership and preserve index and operation ID. Unknown effects at exhaustion require review before cleanup. |
 | Signal or deadline | Deduplicate delivery, store early signals, and atomically resolve the first eligible match. Check stored signals on wait entry. Under the run lock, a matching signal accepted before the deadline wins. At or after the deadline timeout wins. Record late inputs without scheduling duplicate work. |
 | Cancel | Lock the run, persist intent and stop issuing forward tasks. Cancel untouched work and unresolved waits. An attempted task in backoff needs review. If already leased, capture a known effect before cleanup or enter REVIEW on uncertainty. |
 | Review | Lock the run, match REVIEW and the expected revision, record evidence and resolve the blocked effect atomically. Confirm completion before leaving blocked cleanup. |
