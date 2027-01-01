@@ -10,7 +10,7 @@ public @interface Idempotent {
     Mode mode() default Mode.JDBC;
 
     enum Mode {
-        /** All writes must join the receipt's Spring JDBC transaction on the same DataSource. */
+        /** Join the receipt on the same Spring JDBC DataSource. Suspending it can leave independent effects. */
         JDBC,
         /** Forward ActivityContext.operationId() to a receiver that deduplicates concurrent requests. */
         EXTERNAL

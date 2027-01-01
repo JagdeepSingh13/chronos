@@ -9,6 +9,8 @@ import javax.sql.DataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
@@ -62,7 +64,17 @@ public final class JdbcIdempotency {
                     """, operationId, operation, request);
             if (inserted == 0) return lookup(operationId, operation, request).orElseThrow();
 
-            var output = Map.copyOf(effect.apply(jdbc));
+            var boundary = new ReceiptBoundary();
+            TransactionSynchronizationManager.registerSynchronization(boundary);
+            Map<String, String> output;
+            try {
+                output = Map.copyOf(effect.apply(jdbc));
+            } catch (RuntimeException failure) {
+                // A retry request is unsafe if a nested service may have committed independently.
+                boundary.requireJoined(failure);
+                throw failure;
+            }
+            boundary.requireJoined(null);
 
             if (tx.isRollbackOnly()) throw new IllegalStateException("Step marked transaction for rollback");
             var encoded = json.writeValueAsString(output);
@@ -75,6 +87,30 @@ public final class JdbcIdempotency {
 
             return output;
         });
+    }
+
+    /** A nested service left the local transaction and may have committed an effect. */
+    public static final class ReceiptSuspendedException extends IllegalStateException {
+        private ReceiptSuspendedException(RuntimeException cause) {
+            super("Receipt transaction suspended. Verify independent effects before retrying", cause);
+        }
+    }
+
+    // Observe suspension without interrupting Spring's suspend/resume bookkeeping.
+    // A JDBC savepoint (NESTED) stays on this connection and does not suspend it.
+    private static final class ReceiptBoundary implements TransactionSynchronization {
+        private boolean suspended;
+
+        @Override
+        public void suspend() {
+            suspended = true;
+        }
+
+        void requireJoined(RuntimeException cause) {
+            if (suspended) {
+                throw new ReceiptSuspendedException(cause);
+            }
+        }
     }
 
     private Optional<Map<String, String>> lookup(UUID id, String operation, String request) {

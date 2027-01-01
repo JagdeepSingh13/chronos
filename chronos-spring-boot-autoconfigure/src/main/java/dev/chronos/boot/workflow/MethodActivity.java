@@ -100,6 +100,8 @@ final class MethodActivity implements TypedActivity {
     public StepOutcome execute(ActivityContext context) {
         try {
             return new StepOutcome.Success(call.id(), executeOnce(context));
+        } catch (JdbcIdempotency.ReceiptSuspendedException ex) {
+            return new StepOutcome.Failure(call.id(), ex.getMessage(), StepOutcome.Kind.UNCERTAIN);
         } catch (RetryableStepException ex) {
             // Catch outside the receipt transaction so a retry rolls back any partial writes.
             if (protection != null && protection.mode() == Idempotent.Mode.EXTERNAL && !ex.confirmedRefusal())

@@ -18,6 +18,8 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import static org.assertj.core.api.Assertions.*;
@@ -158,6 +160,79 @@ class AutomaticIdempotencyTest {
         });
     }
 
+    static class Ledger {
+        private final JdbcTemplate db;
+        Ledger(JdbcTemplate db) { this.db = db; }
+
+        @Transactional(propagation = Propagation.REQUIRES_NEW)
+        public void independent(String key) {
+            db.update("INSERT INTO test_ledger VALUES (?, 'independent')", key);
+        }
+
+        @Transactional(propagation = Propagation.NESTED)
+        public void savepoint(String key) {
+            db.update("INSERT INTO test_ledger VALUES (?, 'savepoint')", key);
+        }
+    }
+
+    @Workflow(name = "nested")
+    static class NestedWrite {
+        private final Ledger ledger;
+        NestedWrite(Ledger ledger) { this.ledger = ledger; }
+
+        @Step(order = 1)
+        @Idempotent
+        @Retry(maxAttempts = 2)
+        public void write(String key, ActivityContext context) {
+            ledger.savepoint(key);
+            if (key.startsWith("escape")) ledger.independent(key);
+            if (key.startsWith("escape-success")) return;
+            if (context.attempt() == 1) throw new RetryableStepException("retry");
+        }
+    }
+
+    @Test
+    void independentlyCommittedEffectsRequireReviewWhileSavepointsCanRetry() {
+        host.withBean(Ledger.class).withBean(NestedWrite.class).run(app -> {
+            var db = app.getBean(JdbcTemplate.class);
+            db.execute("CREATE TABLE IF NOT EXISTS test_ledger(id text, kind text)");
+            var client = app.getBean(ChronosClient.class);
+            var driver = app.getBean(ManualDriver.class);
+            var key = "escape-" + UUID.randomUUID();
+            var run = client.startFresh(NestedWrite.class, key);
+            var review = driver.tick(run).orElseThrow();
+            assertThat(review.status()).isEqualTo(WorkflowStatus.REVIEW);
+            assertThat(review.failureReason().orElseThrow()).contains("Receipt transaction suspended");
+            assertThat(driver.tick(run)).isEmpty();
+            var task = app.getBean(WorkflowOperator.class).blocked(run).orElseThrow();
+            assertThat(db.queryForObject("SELECT count(*) FROM chronos.operation_receipt WHERE operation_id=?",
+                    Integer.class, task.operationId())).isZero();
+            String query = "SELECT kind FROM test_ledger WHERE id=?";
+            assertThat(db.queryForList(query, String.class, key)).containsExactly("independent");
+
+            var returned = "escape-success-" + UUID.randomUUID();
+            var unsafe = client.startFresh(NestedWrite.class, returned);
+            assertThat(driver.tick(unsafe).orElseThrow().status()).isEqualTo(WorkflowStatus.REVIEW);
+            assertThat(db.queryForList(query, String.class, returned)).containsExactly("independent");
+
+            var safe = UUID.randomUUID().toString();
+            var other = client.startFresh(NestedWrite.class, safe);
+            assertThat(driver.tick(other).orElseThrow().status()).isEqualTo(WorkflowStatus.ACTIVE);
+            assertThat(db.queryForList(query, String.class, safe)).isEmpty();
+            assertThat(driver.tick(other).orElseThrow().status()).isEqualTo(WorkflowStatus.COMPLETED);
+            assertThat(db.queryForList(query, String.class, safe)).containsExactly("savepoint");
+            db.update("DELETE FROM test_ledger WHERE id IN (?, ?, ?)", key, safe, returned);
+        });
+    }
+
+    @Workflow(name = "unsafe")
+    static class IncompatibleIsolation {
+        @Step(order = 1)
+        @Idempotent
+        @Transactional(isolation = Isolation.SERIALIZABLE)
+        public void credit(String input) {}
+    }
+
     @Workflow(name = "unsafe")
     static class MissingKey {
         @Step(order = 1)
@@ -169,7 +244,7 @@ class AutomaticIdempotencyTest {
     static class IndependentCommit {
         @Step(order = 1)
         @Idempotent
-        @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+        @Transactional(propagation = Propagation.REQUIRES_NEW)
         public void credit(String input) {}
     }
 
@@ -177,6 +252,8 @@ class AutomaticIdempotencyTest {
     void rejectsUnsafeContractsAtStartup() {
         host.withBean(MissingKey.class).run(app ->
                 assertThat(app.getStartupFailure()).hasStackTraceContaining("EXTERNAL requires ActivityContext"));
+        host.withBean(IncompatibleIsolation.class).run(app ->
+                assertThat(app.getStartupFailure()).hasStackTraceContaining("default writable REQUIRED"));
         host.withBean(IndependentCommit.class).run(app ->
                 assertThat(app.getStartupFailure()).hasStackTraceContaining("default writable REQUIRED"));
     }

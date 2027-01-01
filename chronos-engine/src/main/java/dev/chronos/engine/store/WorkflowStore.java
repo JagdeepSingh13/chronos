@@ -15,7 +15,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
-/** One transaction per write. The caller invokes the handler between reserve and finish. */
+/** Host commands may share a transaction. Reserve and finish commit independently around the handler. */
 public interface WorkflowStore {
 
     UUID start(StartRequest request);

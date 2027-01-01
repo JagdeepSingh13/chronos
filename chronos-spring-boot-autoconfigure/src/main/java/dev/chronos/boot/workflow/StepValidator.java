@@ -54,6 +54,8 @@ final class StepValidator {
             return;
         }
         if (tx != null && (tx.getPropagationBehavior() != TransactionDefinition.PROPAGATION_REQUIRED
+                || (tx.getIsolationLevel() != TransactionDefinition.ISOLATION_DEFAULT
+                    && tx.getIsolationLevel() != TransactionDefinition.ISOLATION_READ_COMMITTED)
                 || tx.isReadOnly() || (tx.getQualifier() != null && !tx.getQualifier().isBlank()))) {
             throw new IllegalArgumentException("Use the default writable REQUIRED transaction for @Idempotent on " + target);
         }

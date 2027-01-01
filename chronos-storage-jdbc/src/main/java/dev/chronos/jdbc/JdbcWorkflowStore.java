@@ -29,7 +29,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     private final JdbcTemplate jdbc;
     private final WaitInbox inbox;
     private final TransactionTemplate transaction;
-    private final TransactionTemplate enlistedStart;
+    private final TransactionTemplate enlistedCommand;
     private final WorkflowRegistry registry;
     private final Map<WorkflowKey, String> plans = new java.util.concurrent.ConcurrentHashMap<>();
     private final JsonMapper json = JsonMapper.builder().build();
@@ -46,11 +46,17 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         var manager = new JdbcTransactionManager(source);
         manager.setValidateExistingTransaction(true);
         // Never silently open a second transaction when the host is using another DataSource.
-        enlistedStart = new TransactionTemplate(manager);
-        enlistedStart.setPropagationBehavior(TransactionDefinition.PROPAGATION_MANDATORY);
+        enlistedCommand = new TransactionTemplate(manager);
+        enlistedCommand.setPropagationBehavior(TransactionDefinition.PROPAGATION_MANDATORY);
         transaction = new TransactionTemplate(manager);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    // Join the caller's write or commit a standalone command before returning.
+    // MANDATORY also rejects a transaction bound to a different DataSource.
+    private TransactionTemplate command() {
+        return TransactionSynchronizationManager.isActualTransactionActive() ? enlistedCommand : transaction;
     }
 
     @Override
@@ -61,9 +67,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         if (tooLarge(input))
             throw new IllegalArgumentException("Payload exceeds 64 KiB");
 
-        var submission = TransactionSynchronizationManager.isActualTransactionActive()
-                ? enlistedStart : transaction;
-        return submission.execute(tx -> {
+        return command().execute(tx -> {
             var id = UUID.randomUUID();
             var initial = new WorkflowRun(id.toString(), definition(key), 0);
             var pinnedPlan = plan(initial.definition());
@@ -353,7 +357,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     public SignalDisposition signal(UUID id, String signal, String deliveryId, Map<String, String> payload) {
         String input = encode(Map.copyOf(payload));
         if (tooLarge(input)) throw new IllegalArgumentException("Signal exceeds 64 KiB");
-        return transaction.execute(tx -> {
+        return command().execute(tx -> {
             var run = lock(id);
             if (!inbox.accept(id, run, signal, deliveryId, input)) return SignalDisposition.DUPLICATE;
             if (run.status() == WorkflowStatus.WAITING) schedule(id, run, true);
@@ -364,7 +368,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
     @Override
     public void cancel(UUID id, String requestId) {
         if (requestId.isBlank()) throw new IllegalArgumentException("Missing cancellation request ID");
-        transaction.executeWithoutResult(tx -> {
+        command().executeWithoutResult(tx -> {
             var run = lock(id);
             if (Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS(SELECT 1 FROM chronos.run_event
@@ -424,7 +428,7 @@ public final class JdbcWorkflowStore implements WorkflowStore {
         if (tooLarge(evidence)) throw new IllegalArgumentException("Review evidence exceeds 64 KiB");
         String output = encode(decision.output());
         if (tooLarge(output)) throw new IllegalArgumentException("Output exceeds 64 KiB");
-        transaction.executeWithoutResult(tx -> {
+        command().executeWithoutResult(tx -> {
             var run = lock(id);
             if (run.status() != WorkflowStatus.REVIEW || run.revision() != decision.revision())
                 throw new IllegalStateException("Stale review decision");

@@ -54,7 +54,7 @@ class StarterConsumerTest {
         }
     }
 
-    private final ApplicationContextRunner host = new ApplicationContextRunner()
+    static final ApplicationContextRunner host = new ApplicationContextRunner()
             .withUserConfiguration(Shop.class)
             .withPropertyValues("spring.datasource.url=jdbc:postgresql://127.0.0.1:"
                     + Integer.parseInt(System.getenv("AUDIT_PORT")) + "/audit",

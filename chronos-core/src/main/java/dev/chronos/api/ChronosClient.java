@@ -8,7 +8,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
-/** Workflow operations. The optional worker also consumes tasks from this queue. */
+/** The default JDBC store joins a writable host transaction on the same DataSource
+ * for starts, delivery and cancellation. Results are provisional until commit. */
 public interface ChronosClient {
 
     /** Join a compatible host JDBC transaction. The returned ID is provisional until commit. */

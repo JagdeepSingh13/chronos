@@ -3,7 +3,7 @@ package dev.chronos.api;
 import java.util.Optional;
 import java.util.UUID;
 
-/** The host authorizes the operator and verifies external evidence. */
+/** The host authorizes the operator and verifies external evidence. JDBC decisions join the host write. */
 public interface WorkflowOperator {
     enum Direction { FORWARD, COMPENSATE }
     record BlockedTask(UUID operationId, String stepId, Direction direction, long revision,
