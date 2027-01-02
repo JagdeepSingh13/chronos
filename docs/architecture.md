@@ -39,6 +39,18 @@ A worker holds a time-limited claim while the Java method runs. It renews the cl
 
 A new claim increments the task generation. An old worker cannot overwrite newer progress. This protects the database state. Remote systems must enforce their own deduplication contract.
 
+## Replica coordination
+
+Every free [worker slot](../chronos-engine/src/main/java/dev/chronos/engine/TaskWorker.java) polls independently. The [store](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/JdbcWorkflowStore.java) filters by supported name, version, and pinned plan before locking a due run. Other workers skip that lock and can advance unrelated runs. PostgreSQL time determines eligibility and expiry.
+
+| Identifier | Lifetime | Purpose |
+| --- | --- | --- |
+| Operation ID | One logical task, including replays | Let a receiver recognize repeated requests. |
+| Owner ID | One JDBC store instance | Distinguish claimants, including a restarted JVM. |
+| Generation | One claim | Reject a late write even if the same process reclaims the task. |
+
+A reservation that takes at least one heartbeat interval gets a fresh ownership check before invoking Java. A failed renewal due to a connection error can be retried. A definitive loss cancels further renewals for that attempt and prevents the worker from submitting a known stale result. [TaskLeases.finish](../chronos-storage-jdbc/src/main/java/dev/chronos/jdbc/TaskLeases.java) still checks ownership in SQL to close the race between the last heartbeat and completion.
+
 ## State transitions
 
 The cursor identifies the next forward step until compensation starts. During cleanup it identifies the original step being reversed. Compensation walks successful forward results backwards using separate corrective tasks. It does not erase the original history.
@@ -143,6 +155,23 @@ The host owns authorization, payload privacy, and compatibility of deployed hand
 | `./db stop` | Stop the development database. Its Compose volume persists. |
 
 The [consumer](../integration-tests/starter-consumer) verifies the packaged dependency, Spring discovery, rollback, approval delivery, review, concurrent starts, and upgrades from V1–V3. The commit-loss tests close real JDBC connections on either side of commit. Spring may log a failed rollback on the closed connection during those tests.
+
+## Replica verification
+
+Run the focused suite from the repository root with Docker available.
+
+```sh
+mvn install
+./integration-tests/starter-consumer/check.sh -Dtest=ReplicaTest
+```
+
+[ReplicaTest](../integration-tests/starter-consumer/src/test/java/replicas/ReplicaTest.java) submits work with its own polling disabled. Separate [Spring Boot JVMs](../integration-tests/starter-consumer/src/test/java/replicas/Replica.java) use two slots and a one-connection pool each. The script provisions an isolated database and a disposable role. No test trigger or role is installed in the application schema by the starter.
+
+- Fill four slots, verify a fifth task stays queued, then verify a single claim and success per original run.
+- Kill the owner after a simulated receiver accepts an operation. Check that the replacement reuses the operation ID, the receiver accepts it once, and an unprotected task enters review.
+- Disconnect one role, deny reconnects, and restore access after takeover. Check late-result rejection and that a version-two-only worker leaves version-one work untouched.
+- Delay a claim past expiry in PostgreSQL. Check that the first handler never starts and the next eligible attempt completes.
+- Close a worker with both slots active. Confirm it keeps renewing, drains both attempts, and leaves queued work for its replacement.
 
 ## Trace a scenario
 

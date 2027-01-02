@@ -6,7 +6,7 @@ Chronos runs Java methods in order and saves progress between steps. A workflow 
 
 [Get started](docs/README.md) · [Configuration and reliability](docs/reliability.md) · [Architecture](docs/architecture.md)
 
-> **Development snapshot** · `0.1.0-SNAPSHOT` builds from source. Tested with Java 21 and 25, Spring Boot 4.1.1, and PostgreSQL 17. Multi-process failover validation is still [planned](#roadmap).
+> **Development snapshot** · `0.1.0-SNAPSHOT` builds from source. Tested with Java 21 and 25, Spring Boot 4.1.1, and PostgreSQL 17. [Replica failover](docs/reliability.md#multiple-replicas-and-failover) is tested with two worker JVMs sharing one PostgreSQL database.
 
 ## A workflow that waits for approval
 
@@ -71,6 +71,10 @@ The [approval integration test](chronos-spring-boot-starter/src/test/java/dev/ch
 
 To use the snapshot in your application, [install the starter and enable the worker](docs/README.md).
 
+## Run multiple workers
+
+Enable `chronos.worker.enabled=true` on each worker instance and point them at the same PostgreSQL database. A free instance can pick up eligible work after another instance loses its lease. See [deployment and recovery](docs/reliability.md#multiple-replicas-and-failover) for timing, version compatibility, and safe replay.
+
 ## What survives a failure?
 
 | Event | Behavior |
@@ -84,6 +88,6 @@ A remote service can accept a request before Chronos records the result. **Exter
 
 ## Roadmap
 
-The next priority is to verify failover between independent application instances sharing PostgreSQL. Release work also includes operational metrics, performance benchmarks, safe history retention, and published Maven artifacts.
+The next priority is worker health and operational metrics. Release work also includes performance benchmarks, safe history retention, and published Maven artifacts.
 
 [Build and test Chronos](docs/architecture.md#build-and-verify)

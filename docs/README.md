@@ -90,6 +90,8 @@ public class OrderService {
 
 A run that stays `ACTIVE` may have no worker polling for its version. Check [worker settings and diagnostics](reliability.md). A non-web application that would otherwise exit can set `spring.main.keep-alive=true`.
 
+For more than one application instance, follow [multiple replicas and failover](reliability.md#multiple-replicas-and-failover).
+
 ## Workflow API
 
 Use annotations from `dev.chronos.boot.annotation` and client interfaces from `dev.chronos.api`.

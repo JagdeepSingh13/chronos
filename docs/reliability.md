@@ -2,7 +2,7 @@
 
 [Chronos](../README.md) · [Using Chronos](README.md) · [Architecture](architecture.md)
 
-[Worker settings](#worker-configuration) · [Retries](#retries-and-idempotency) · [Transactions](#transactions) · [Troubleshooting](#troubleshooting) · [Upgrades](#schema-and-upgrades)
+[Worker settings](#worker-configuration) · [Failover](#multiple-replicas-and-failover) · [Retries](#retries-and-idempotency) · [Transactions](#transactions) · [Troubleshooting](#troubleshooting) · [Upgrades](#schema-and-upgrades)
 
 ## Worker configuration
 
@@ -17,6 +17,34 @@ The default JDBC store needs a PostgreSQL DataSource. Enable the worker only on 
 | `chronos.schema.initialize` | `true` | Apply pending migrations on startup. False checks required tables and columns without applying DDL. |
 
 A worker renews active leases every third of the lease duration. Allow database pool capacity for renewals while handlers use JDBC connections. On shutdown, the worker stops polling and allows active attempts 20 seconds to finish before requesting interruption. A method can ignore interruption. The store rejects stale completions.
+
+## Multiple replicas and failover
+
+A replica is another process running your Spring application. Start two or more worker instances against the **same writable PostgreSQL database and Chronos schema**. Deploy compatible workflow definitions and use the following settings on each worker. Submission-only instances can leave polling disabled.
+
+```yaml
+chronos:
+  worker:
+    enabled: true
+    concurrency: 2
+```
+
+Two instances with two slots each can run up to four methods at once. They share one queue. Each store generates its own owner ID at startup. There is no membership list to maintain.
+
+**Capacity.** Budget for the sum of application connection pools across replicas. Keep spare capacity for heartbeats and claims while local JDBC steps hold connections. Set finite connection and socket timeouts appropriate to your database. The integration suite uses one connection per worker with handlers that release the connection while waiting. Size the production pool for the actual workload.
+
+**Failure and recovery.** With the default five-minute lease, workers try to renew every 100 seconds. After a crash another compatible worker can recover the task once the last lease expires. Add polling time, retry delay, and queue contention to estimate recovery time. Shorter leases increase renewal traffic and the chance of losing ownership during a pause.
+
+| Event | What to expect |
+| --- | --- |
+| One worker loses database access | Its running Java method may continue. A failed heartbeat is inconclusive. A rejected renewal means the worker must discard its result. |
+| The database becomes unavailable to all workers | New claims and durable progress pause. Poll failures trigger randomized backoff. Restore database service before expecting recovery. |
+| A lease expires | A compatible worker applies the [replay rules](#retries-and-idempotency). Unsafe work enters review. |
+| A worker returns late | PostgreSQL rejects stale completions. A remote call may already have happened, so the receiver must deduplicate it. |
+
+**Rolling deployments.** Bring up instances that support the new version before submitting work to it. Keep at least one instance serving every older version with open runs, including waits and pending corrections. Workers skip unsupported versions and incompatible pinned plans. Allow more than the 20-second drain window for process termination. For schema changes, follow the [upgrade requirements](#schema-and-upgrades).
+
+This covers application worker failure. PostgreSQL availability, replication, and backups remain deployment responsibilities. [Run the replica verification](architecture.md#replica-verification) before changing lease or pool settings.
 
 ## Retries and idempotency
 
