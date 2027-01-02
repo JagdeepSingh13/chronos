@@ -14,6 +14,12 @@ until docker exec "$container" pg_isready -h 127.0.0.1 -U postgres -d audit >/de
     [ "$tries" -lt 60 ] || exit 1
     sleep 1
 done
+# Isolate the replica suite from other consumers. Only the disposable worker role loses access.
+docker exec "$container" createdb -U postgres replicas
+docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d replicas <<'SQL'
+\getenv password POSTGRES_PASSWORD
+CREATE ROLE replica_a LOGIN PASSWORD :'password';
+SQL
 for version in 1 2 3; do
     docker exec "$container" createdb -U postgres "upgrade$version"
 done
